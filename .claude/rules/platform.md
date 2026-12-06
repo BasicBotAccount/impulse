@@ -9,7 +9,7 @@ Small Windows and I/O crates with no dependency on our other crates but `model` 
 
 ## keyhook
 - `Matcher` over `Trigger`s: a `model::Chord` (as Wand: the longest active chord wins, a chord bound twice fires both) or a `Key` (exact modifiers of either side and one key, as `RegisterHotKey`). `replace` keeps the keys held.
-- `Hook` runs on its own thread, never the tao/WebView2 thread: Windows removes a hook that stalls. Its handler returns at once; true on a down hides the key from every app. The keys down at its start come first as `held`. A key the system has up at the next press (lock screen, UAC) is released then.
+- `Hook` runs on its own thread, never the tao/WebView2 thread: Windows removes a hook that stalls. Every app's keys wait for it, so the thread is time-critical and out of power throttling; how late keys reach it is logged (the first late one as it comes, a summary as it ends). Its handler returns at once; true on a down hides the key from every app. The keys down at its start come first as `held`. A key the system has up at the next press (lock screen, UAC) is released then.
 - The mouse hook runs on every move: on only while asked (`set_mouse`).
 
 ## topmost
