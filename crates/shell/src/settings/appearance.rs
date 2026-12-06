@@ -176,6 +176,7 @@ impl SettingsView {
         let built_in = [BASE].into_iter().chain(PRESETS.iter().map(|&(preset, _)| preset).filter(|&preset| preset != BASE)).map(|preset| {
             let name = match preset {
                 BASE => t(cx, key::LOOK_PRESET_DEFAULT),
+                "oled" => t(cx, key::LOOK_PRESET_OLED),
                 "web" => t(cx, key::LOOK_PRESET_WEB),
                 other => SharedString::new(other),
             };

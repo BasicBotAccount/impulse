@@ -731,6 +731,7 @@ sounds-prompt = Bir WAV dosyası seç
 look-preset = Hazır temalar
 look-preset-hint = Bir görünüm yükle veya kaydet
 look-preset-default = Varsayılan
+# look-preset-oled = Default-OLED
 look-preset-web = Web
 look-name = Ad
 look-save = Kaydet

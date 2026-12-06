@@ -716,6 +716,7 @@ sounds-prompt = เลือกไฟล์ WAV
 look-preset = พรีเซ็ต
 look-preset-hint = โหลดหรือบันทึกหน้าตา
 look-preset-default = ค่าเริ่มต้น
+# look-preset-oled = Default-OLED
 look-preset-web = เว็บ
 look-name = ชื่อ
 look-save = บันทึก

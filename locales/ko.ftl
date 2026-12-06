@@ -713,6 +713,7 @@ sounds-prompt = WAV 파일 선택
 look-preset = 프리셋
 look-preset-hint = 모양 불러오기 또는 저장
 look-preset-default = 기본값
+# look-preset-oled = Default-OLED
 look-preset-web = 웹
 look-name = 이름
 look-save = 저장

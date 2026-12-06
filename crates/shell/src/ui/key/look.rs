@@ -3,6 +3,7 @@ use i18n::Key;
 pub const LOOK_PRESET: Key = Key("look-preset");
 pub const LOOK_PRESET_HINT: Key = Key("look-preset-hint");
 pub const LOOK_PRESET_DEFAULT: Key = Key("look-preset-default");
+pub const LOOK_PRESET_OLED: Key = Key("look-preset-oled");
 pub const LOOK_PRESET_WEB: Key = Key("look-preset-web");
 pub const LOOK_NAME: Key = Key("look-name");
 pub const LOOK_SAVE: Key = Key("look-save");

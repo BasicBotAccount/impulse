@@ -246,8 +246,9 @@ fn described(title: impl Into<SharedString>, about: SharedString, note: Option<S
     if about.is_empty() {
         return label;
     }
-    // A pixel over the kit's hint: the HUD's mono hint reads small in a settings row.
-    let size = tk.text(tk.character.of_text(Text::Hint).size) + px(1.);
+    // A pixel over the kit's hint where it is mono: that reads small in a settings row.
+    let face = tk.character.of_text(Text::Hint);
+    let size = tk.text(face.size) + if face.mono { px(1.) } else { px(0.) };
     let about = match cut {
         true => clipped(about.clone(), Text::Hint, about).text_color(tk.color.text_3).text_size(size).into_any_element(),
         false => hint(about, cx).text_size(size).into_any_element(),

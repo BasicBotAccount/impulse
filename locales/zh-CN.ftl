@@ -715,6 +715,7 @@ sounds-prompt = 选择 WAV 文件
 look-preset = 预设
 look-preset-hint = 加载或保存一套外观
 look-preset-default = 默认
+# look-preset-oled = Default-OLED
 look-preset-web = 网页
 look-name = 名称
 look-save = 保存

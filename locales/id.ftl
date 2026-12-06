@@ -713,6 +713,7 @@ sounds-prompt = Pilih file WAV
 look-preset = Preset
 look-preset-hint = Muat atau simpan tampilan
 look-preset-default = Default
+# look-preset-oled = Default-OLED
 look-preset-web = Web
 look-name = Nama
 look-save = Simpan

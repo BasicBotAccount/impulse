@@ -752,6 +752,7 @@ sounds-prompt = Elegir un archivo WAV
 look-preset = Preajustes
 look-preset-hint = carga o guarda una apariencia
 look-preset-default = Predeterminado
+# look-preset-oled = Default-OLED
 look-preset-web = Web
 look-name = Nombre
 look-save = Guardar

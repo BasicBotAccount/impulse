@@ -182,7 +182,7 @@ impl CheatList {
             .px(tk.u(3.5))
             .gap(tk.u(2.5))
             .when(id == PINNED, |header| header.child(icon(Icon::Pin.path(), 13., tk.color.accent.ink)))
-            .child(text(Text::Heading, title.clone(), cx))
+            .child(text(Text::Group, title.clone(), cx))
             .child(text(Text::Meta, format!("{count:02}"), cx).text_color(tk.color.text_4))
             .child(div().flex_1())
             .when_some(fold, |header, folded| {

@@ -735,6 +735,7 @@ sounds-prompt = WAV फ़ाइल चुनें
 look-preset = प्रीसेट
 look-preset-hint = कोई लुक लोड या सेव करें
 look-preset-default = डिफ़ॉल्ट
+# look-preset-oled = Default-OLED
 look-preset-web = वेब
 look-name = नाम
 look-save = सेव करें
