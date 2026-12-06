@@ -3,6 +3,7 @@
 //! pins), whose records carry ids and change stamps and a delete leaves a tombstone, so two copies can merge record by record.
 
 mod changes;
+mod erase;
 mod ident;
 mod import;
 mod layers;
@@ -24,7 +25,8 @@ use self::records::{Flags, delete, flip, is_on, stamp, touch};
 use self::views::Views;
 pub use self::{
     changes::{Added, Changes},
-    ident::known,
+    erase::{erase, kept},
+    ident::{Known, known},
     import::Imported,
     layers::{Category, Face, Group, GroupDiff, Hide, Layers},
     own::{IconRef, Link, OwnCategory, OwnGroup, OwnIcon},
@@ -238,6 +240,11 @@ impl Saved {
         self.progress.flush();
         self.mine.flush();
         self.ident.flush();
+    }
+
+    /// What the map is called now, kept for lists that cannot ask its source.
+    pub fn set_title(&mut self, title: &str) {
+        Ident::set_title(&mut self.ident, title);
     }
 
     pub fn view(&self) -> &View {

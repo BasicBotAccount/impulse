@@ -852,6 +852,13 @@ resources-reset-title 13a7aca0fd5e655e
 resources-reset-ask 59aa0a175e012afe
 resources-data-folder b63cc24e9195db1f
 resources-open f3f379ee3cd23f0c
+resources-map-delete 9f62f5839b97f3db
+resources-map-shown 939092612200c371
+resources-delete-title 1ed5e201ee15b8c4
+resources-delete-ask 53a15c13957accf4
+resources-unused 3d201c2d3b7016db
+resources-unused-hint 961f2e1936451ff4
+resources-clean-up d654f935f58c8df3
 resources-bytes 7e916727e8826cb8
 resources-kilobytes 07809dff66ab8bee
 resources-megabytes 383abb5d85a841f1

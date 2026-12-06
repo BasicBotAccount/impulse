@@ -83,6 +83,8 @@ pub struct Board {
     paths: Paths,
     // The shown map's (its saved state is kept under it) and its locale: boards share a copy only when both match.
     id: Option<Ref>,
+    // What the source calls it, kept with the state for lists that cannot ask.
+    title: String,
     locale: Option<Locale>,
     pub map: Load<Rc<Map>>,
     // The copy's picture icons, shared with a board that takes the copy; it notifies this board when they are in.
@@ -158,6 +160,7 @@ impl Board {
         Self {
             paths,
             id: None,
+            title: String::new(),
             locale: None,
             map: Load::Pending,
             icons: None,
@@ -237,7 +240,7 @@ impl Board {
     }
 
     /// Waits for the map `id` in `locale`; the one shown keeps its state on disk first.
-    pub fn pending(&mut self, id: Ref, locale: Locale, cx: &mut Context<Self>) {
+    pub fn pending(&mut self, id: Ref, title: &str, locale: Locale, cx: &mut Context<Self>) {
         self.save();
         // The same map again (a revision, a language) keeps its open group.
         if self.id.as_ref() != Some(&id) {
@@ -245,6 +248,7 @@ impl Board {
         }
         self.unload();
         (self.id, self.locale, self.compare) = (Some(id), Some(locale), None);
+        title.clone_into(&mut self.title);
         if self.saved.original() {
             self.saved_mut().set_original(false);
         }
@@ -261,7 +265,11 @@ impl Board {
         let first = !matches!(self.map, Load::Ready(_));
         let retiled = !matches!(&self.map, Load::Ready(shown) if shown.tile_sets == map.tile_sets);
         if first {
-            self.saved = Rc::new(self.id.as_ref().map_or_else(Saved::default, |id| Saved::load(&self.paths, id, &map)));
+            self.saved = Rc::new(self.id.as_ref().map_or_else(Saved::default, |id| {
+                let mut saved = Saved::load(&self.paths, id, &map);
+                saved.set_title(&self.title);
+                saved
+            }));
         }
         // Titles an older build saved turn into ids once a copy names them.
         if !self.saved.view().hidden_labels.is_empty() {

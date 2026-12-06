@@ -4,18 +4,20 @@
 mod view;
 
 use crate::{
+    map::Maps,
     sources::{Sources, SourcesChanged},
     ui::{key, text::app_text},
 };
 use std::{path::Path, sync::Arc, time::Duration};
 
 use blocking::unblock;
-use gpui_kit::{Context, Entity, EventEmitter, Task};
+use gpui_kit::{App, Context, Entity, EventEmitter, Task};
 use i18n::Key;
 use model::{Clear, Ref, SourceId, Store};
 
 use client::{
     Registry,
+    map::{state, unused},
     media::{Media, limit},
     storage::{Paths, Stored},
 };
@@ -29,10 +31,20 @@ pub enum ResourcesEvent {
     Cleared(Vec<SourceId>),
 }
 
+/// A map the user has data of.
+struct MapData {
+    id: Ref,
+    title: String,
+    bytes: u64,
+}
+
 /// Sizes as last read.
 struct Usage {
     caches: Vec<Store>,
     progress: u64,
+    maps: Vec<MapData>,
+    // Pictures and clips no pin, icon or pack points at.
+    unused: u64,
     hotkeys: u64,
     logs: u64,
 }
@@ -40,6 +52,7 @@ struct Usage {
 pub struct Resources {
     registry: Arc<Registry>,
     paths: Paths,
+    maps: Entity<Maps>,
     usage: Option<Usage>,
     // A measurement was asked for, so a source change while it is in flight is not lost.
     measuring: bool,
@@ -51,7 +64,7 @@ pub struct Resources {
 impl EventEmitter<ResourcesEvent> for Resources {}
 
 impl Resources {
-    pub fn new(registry: Arc<Registry>, paths: &Paths, sources: &Entity<Sources>, cx: &mut Context<Self>) -> Self {
+    pub fn new(registry: Arc<Registry>, paths: &Paths, sources: &Entity<Sources>, maps: Entity<Maps>, cx: &mut Context<Self>) -> Self {
         // A source's stores come and go with it: read again while they show.
         cx.subscribe(sources, |resources, _, _: &SourcesChanged, cx| {
             if resources.measuring {
@@ -63,6 +76,7 @@ impl Resources {
         let mut resources = Self {
             registry,
             paths: paths.clone(),
+            maps,
             usage: None,
             measuring: false,
             kept,
@@ -83,12 +97,32 @@ impl Resources {
                     let (name, hint) = (app_text(name), app_text(hint));
                     Store { id: store_ref(media), name, hint, bytes: disk::size(&media.dir(&paths)), clear: Clear::Now }
                 });
-                let logs = journal::dir().map_or(0, disk::size);
                 let progress = [paths.map_state(), paths.map_data(), paths.map_media()].iter().map(|dir| disk::size(dir)).sum();
-                (media, progress, disk::size(&paths.hotkeys()), logs)
+                let mut maps: Vec<MapData> = state::known(&paths)
+                    .into_iter()
+                    .filter(|known| state::kept(&paths, &known.id))
+                    .map(|known| MapData {
+                        bytes: disk::size(paths.map_files(&known.id).dir()),
+                        title: if known.title.is_empty() { known.id.id().to_owned() } else { known.title },
+                        id: known.id,
+                    })
+                    .collect();
+                maps.sort_by(|a, b| a.title.cmp(&b.title));
+                let unused = unused::unused(&paths)
+                    .inspect_err(|e| log::warn!("unused pictures and clips not counted: {e:#}"))
+                    .map_or(0, |files| files.iter().map(|(_, bytes)| bytes).sum());
+                let usage = Usage {
+                    caches: Vec::new(),
+                    progress,
+                    maps,
+                    unused,
+                    hotkeys: disk::size(&paths.hotkeys()),
+                    logs: journal::dir().map_or(0, disk::size),
+                };
+                (media, usage)
             });
-            let ((media, progress, hotkeys, logs), provided) = (own.await, stores.await);
-            let usage = Usage { caches: media.into_iter().chain(provided).collect(), progress, hotkeys, logs };
+            let ((media, mut usage), provided) = (own.await, stores.await);
+            usage.caches = media.into_iter().chain(provided).collect();
             view.update(cx, |view, cx| {
                 view.usage = Some(usage);
                 cx.notify();
@@ -103,6 +137,31 @@ impl Resources {
 
     pub fn data_dir(&self) -> &Path {
         self.paths.root()
+    }
+
+    /// Whether the map's data is on screen, so not to be deleted now.
+    fn in_use(&self, id: &Ref, cx: &App) -> bool {
+        self.maps.read(cx).in_use(id, cx)
+    }
+
+    /// DELETE of a map's data through its owner, then the sizes again.
+    pub fn delete_map(&mut self, id: Ref, cx: &mut Context<Self>) {
+        let erased = self.maps.update(cx, |maps, cx| maps.erase(id, cx));
+        self.then_measure(erased, cx);
+    }
+
+    /// CLEAN UP of the pictures and clips nothing points at, then the sizes again.
+    pub fn clean_up(&mut self, cx: &mut Context<Self>) {
+        let cleaned = self.maps.update(cx, |maps, cx| maps.clean_up(cx));
+        self.then_measure(cleaned, cx);
+    }
+
+    fn then_measure(&self, done: Task<()>, cx: &mut Context<Self>) {
+        cx.spawn(async move |view, cx| {
+            done.await;
+            view.update(cx, |view, cx| view.measure(cx)).ok();
+        })
+        .detach();
     }
 
     /// Empties the log files, then reads the sizes again.

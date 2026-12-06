@@ -131,7 +131,7 @@ impl Page {
         let maps = cx.new(|cx| Maps::new(registry.clone(), &paths, library.clone(), runs.clone(), trainers.clone(), &sources, cx));
         // The map panel reads the open game's offers and the titles to link.
         cx.observe(&maps, |_, _, cx| cx.notify()).detach();
-        let resources = cx.new(|cx| Resources::new(registry.clone(), &paths, &sources, cx));
+        let resources = cx.new(|cx| Resources::new(registry.clone(), &paths, &sources, maps.clone(), cx));
         let plugins = cx.new(|cx| Plugins::new(plugins, cx));
         // Only a source the page reads from reloads it: a plugin's answer cache must not stop a live trainer.
         let plays = registry.clone();

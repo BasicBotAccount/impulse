@@ -15,7 +15,8 @@ The app's logic without GPUI: what `shell`'s entities hold and decide, and the f
 - `map`: `state` (`Saved`, the user's state of a map), `pack` (the `.impack` file), `media` (pins' pictures and clips, named `<sha256>.<format>`), `heading`, `nearby`, `player`, `route` (the way to a pin: a `Course` in game units, a `Side` of the compass, `next` by distance).
 
 ## Map state
-- A map's folder names its map in `ident.json` (a folder's own name is a hash past a bound): written at load, so `known(paths)` lists every map with state of its own; a folder no build has opened since 0.10 is not listed.
+- A map's folder names its map and its title in `ident.json` (a folder's own name is a hash past a bound): written at load, so `known(paths)` lists every map with a folder of its own; one no build has opened since 0.10 is not listed. `kept` says whether one still holds anything of the user's.
+- `erase` is a map's DELETE: marks off, records and packs tombstoned (a later sync carries it), views removed, the folder kept; its owner (a board) lets go of the map first. `unused` / `clean_up` find and remove the pictures and clips no state file names, by reading every JSON of `map_data` and `map_state`; a file that does not read refuses the scan.
 - `Saved` holds the view and filters, the user's views (this device's, never merged), found flags, hidden map pins, the user's pins, categories, groups and icons (`mine`), and the packs taken in.
 - Records merge one by one later (sync, imports): a found flag and a user's record carry a `stamp` (ms, past its last), a delete is a tombstone, the rules live in `state/records.rs`. Change a pin only through `PinEdit`, `move_pin`, `place_pin`, `delete_pin`.
 - A pack is a layer: in memory its records are keyed `<pack id>/<id>` (`pack_of`, `Link::pack`), never written into My map's files. Every change reaches My map's records only. A pack's file is replaced whole, never edited; removed, it is a tombstone first.

@@ -324,7 +324,7 @@ async fn load(
 ) -> Result<()> {
     for offer in offers {
         let shared = big.read_with(cx, |big, _| big.loaded(&offer.id, locale))?;
-        board.update(cx, |board, cx| board.pending(offer.id.clone(), locale.clone(), cx))?;
+        board.update(cx, |board, cx| board.pending(offer.id.clone(), &offer.name, locale.clone(), cx))?;
         // The big board's copy; a load of its own unless the big board's is done.
         if !board.update(cx, |board, cx| board.take(shared, cx))? {
             show(&board, registry.map(&offer, locale), cx).await?;

@@ -32,6 +32,7 @@ use crate::{
 };
 
 mod back;
+mod data;
 mod events;
 mod import;
 mod minimap;
@@ -56,6 +57,7 @@ pub struct Maps {
     runs: Entity<Runs>,
     // The games' profiles: TELEPORT HEIGHT is the game's.
     trainers: Entity<Trainers>,
+    paths: Paths,
     board: Entity<Board>,
     live_map: Entity<LiveMap>,
     // Small copies of the user's pictures, for the card and the Nearby toast.
@@ -137,6 +139,7 @@ impl Maps {
             library,
             runs,
             trainers,
+            paths: paths.clone(),
             board,
             live_map,
             pictures: cx.new(|_| KeptPictures::new(paths.map_media())),
@@ -242,7 +245,7 @@ impl Maps {
         self.held = Some((offer.id.clone(), offer.revision.clone()));
         let locale = content_locale(cx);
         let shared = self.live_map.read(cx).board.read(cx).loaded(&offer.id, &locale);
-        self.board.update(cx, |board, cx| board.pending(offer.id.clone(), locale, cx));
+        self.board.update(cx, |board, cx| board.pending(offer.id.clone(), &offer.name, locale, cx));
         // The minimap's copy, when it shows this map; a load of its own unless the minimap's is done.
         if self.board.update(cx, |board, cx| board.take(shared, cx)) {
             self._load = Task::ready(());

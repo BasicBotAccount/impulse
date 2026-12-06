@@ -13,7 +13,7 @@ pub use disk::{Stored, VERSION, read};
 use model::{Ref, SourceId};
 
 pub use keys::{by_ref, name};
-pub(crate) use keys::{hex, random_hex};
+pub(crate) use keys::{hex, random_hex, text_of};
 pub use migrate::migrate;
 
 /// The data folder: the only place that names the app's own files and folders.

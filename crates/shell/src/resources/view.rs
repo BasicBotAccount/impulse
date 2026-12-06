@@ -122,7 +122,26 @@ impl Render for ResourcesView {
         let folder = |id: &'static str, caption: Key| {
             button_with_icon(id, t(cx, caption), Icon::Folder.path(), Variant::Ghost, Role::Neutral, Size::Sm, cx)
         };
-        let progress_row = entry(None, t(cx, key::RESOURCES_PROGRESS), t(cx, key::RESOURCES_PROGRESS_HINT), sized(cx, usage.progress), cx);
+        let nested =
+            |name: SharedString, hint: SharedString, bytes: u64| entry(None, name, hint, sized(cx, bytes), cx).min_h(px(38.)).border_b_0();
+        let maps = usage.maps.iter().enumerate().map(|(index, data)| {
+            let (id, title) = (data.id.clone(), data.title.clone());
+            let row = nested(data.title.clone().into(), SharedString::default(), data.bytes);
+            if resources.in_use(&data.id, cx) {
+                return row.child(drawn(Text::Meta, t(cx, key::RESOURCES_MAP_SHOWN), cx).text_color(tk.color.text_3));
+            }
+            let delete = button(("map-delete", index), t(cx, key::RESOURCES_MAP_DELETE), Variant::Ghost, Role::Neutral, Size::Sm, cx);
+            row.child(delete.on_press(cx.listener(move |view, _, window, cx| view.ask_delete(id.clone(), &title, window, cx))))
+        });
+        let unused = (usage.unused > 0).then(|| {
+            let clean = action("clean-up", key::RESOURCES_CLEAN_UP).on_press(cx.listener(|view, _, _, cx| view.clean_up(cx)));
+            nested(t(cx, key::RESOURCES_UNUSED), t(cx, key::RESOURCES_UNUSED_HINT), usage.unused).child(clean)
+        });
+        let listed = !usage.maps.is_empty() || usage.unused > 0;
+        let progress_row = entry(None, t(cx, key::RESOURCES_PROGRESS), t(cx, key::RESOURCES_PROGRESS_HINT), sized(cx, usage.progress), cx)
+            .when(listed, |row| row.border_b_0());
+        let progress_list = listed
+            .then(|| v_flex().ml(tk.u(5.5)).pb(tk.u(0.5)).border_b_1().border_color(tk.color.stroke_1).children(maps).children(unused));
         let hotkeys_row = entry(None, t(cx, key::RESOURCES_HOTKEYS), t(cx, key::RESOURCES_HOTKEYS_HINT), sized(cx, usage.hotkeys), cx)
             .when(self.hotkeys.read(cx).customized(), |row| {
                 row.child(
@@ -148,6 +167,7 @@ impl Render for ResourcesView {
             .child(limit)
             .child(eyebrow(t(cx, key::RESOURCES_KEPT), cx).pt(tk.u(4.5)).pb(tk.u(1.)))
             .child(progress_row)
+            .children(progress_list)
             .child(hotkeys_row)
             .child(logs_row)
             .child(data_row)
@@ -166,6 +186,16 @@ impl ResourcesView {
 
     fn clear_logs(&mut self, cx: &mut Context<Self>) {
         self.resources.update(cx, |resources, cx| resources.clear_logs(cx));
+    }
+
+    fn clean_up(&mut self, cx: &mut Context<Self>) {
+        self.resources.update(cx, |resources, cx| resources.clean_up(cx));
+    }
+
+    fn ask_delete(&mut self, id: Ref, title: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let resources = self.resources.clone();
+        let words = (key::RESOURCES_DELETE_TITLE, key::RESOURCES_DELETE_ASK, key::RESOURCES_MAP_DELETE);
+        ask(words, title, move |_, cx| resources.update(cx, |resources, cx| resources.delete_map(id.clone(), cx)), window, cx);
     }
 
     fn ask_reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {

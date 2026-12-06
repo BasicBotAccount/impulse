@@ -27,6 +27,13 @@ pub(super) fn flip(flags: &mut Flags, id: &str) {
     (flag.on, flag.updated) = (!flag.on, stamp(flag.updated));
 }
 
+/// Every flag off, stamped: a delete that merges.
+pub(super) fn all_off(flags: &mut Flags) {
+    for flag in flags.values_mut().filter(|flag| flag.on) {
+        (flag.on, flag.updated) = (false, stamp(flag.updated));
+    }
+}
+
 pub(super) fn ids_on(flags: &Flags) -> impl Iterator<Item = &String> {
     flags.iter().filter(|(_, flag)| flag.on).map(|(id, _)| id)
 }
