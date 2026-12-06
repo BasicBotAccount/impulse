@@ -17,6 +17,7 @@ mod packs;
 mod panel;
 mod picture;
 mod player;
+mod reading;
 mod sidebar;
 mod stage;
 mod titles;
@@ -51,20 +52,22 @@ use crate::{
         text::{failed, t, tf},
     },
 };
+pub use board::Spot;
 use board::{Board, BoardEvent};
 use card::Card;
 pub use kept::KeptPictures;
 pub use keys::bind_keys;
 use keys::{CONTEXT, CloseMap, FindPlace, NextMedia, PreviousMedia, ToggleSidebar};
 pub use link::TitlePicker;
-pub use live::LiveMap;
+pub use live::{LiveMap, Tracking, Walked};
 pub use maps::{Maps, MapsEvent, Went};
 use more::{More, TourAsked};
-pub use nearby::{Face, Nearby, Picture, Spot};
+pub use nearby::{Face, Nearby, Picture};
 use packs::CompareBar;
 use panel::{linkable, linked, unlink};
 pub use panel::{map_panel, paneled};
 pub use picture::{faint, fill, picture};
+pub use reading::reading;
 use sidebar::Sidebar;
 use stage::Stage;
 use views::Reminder;

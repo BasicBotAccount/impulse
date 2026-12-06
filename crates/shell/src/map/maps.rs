@@ -34,11 +34,14 @@ use crate::{
 mod back;
 mod events;
 mod import;
+mod minimap;
 mod nearby;
 mod pin_here;
+mod route;
 
 use back::Back;
 pub use events::{MapsEvent, Went};
+use route::Tracked;
 
 // A closed map keeps its pins this long, so opening it again soon is instant; later they are read from disk again.
 // While a trainer is live in its game, it keeps them until the run ends.
@@ -78,6 +81,8 @@ pub struct Maps {
     // The Nearby pin's name, from TELEPORT until the live board says it moved the player.
     teleporting: Option<SharedString>,
     back: Option<Back>,
+    // The pin the player goes to; the boards hold it to draw.
+    tracked: Option<Tracked>,
     camera: Option<Camera>,
     importing: Option<Task<()>>,
     _load: Task<()>,
@@ -149,6 +154,7 @@ impl Maps {
             wanted: false,
             teleporting: None,
             back: None,
+            tracked: None,
             camera: None,
             importing: None,
             _load: Task::ready(()),
@@ -427,20 +433,6 @@ impl Maps {
         self.board.update(cx, |board, _| board.keep_camera(view));
     }
 
-    /// The live map follows the live run while the minimap or the nearby toast is wanted.
-    pub fn set_wanted(&mut self, minimap: bool, nearby: bool, cx: &mut Context<Self>) {
-        self.wanted = minimap || nearby;
-        self.live_map.update(cx, |live, cx| live.set_nearby(nearby, cx));
-        self.follow_minimap(cx);
-    }
-
-    /// The minimap's zoom: closer for more `levels`, further for fewer. With no live map there is nothing to zoom.
-    pub fn zoom_minimap(&self, levels: f64, cx: &mut Context<Self>) {
-        if self.live_map.read(cx).ready(cx) {
-            self.live_map.update(cx, |live, cx| live.zoom_by(levels, cx));
-        }
-    }
-
     /// The board shows what the open game's trainer can do, from its copy on show.
     fn follow_trainer(&self, game: Option<&GameId>, cx: &mut Context<Self>) {
         let sheet = game.and_then(|game| self.trainers.read(cx).sheet(game));
@@ -460,16 +452,7 @@ impl Maps {
             self.forget_later(cx);
         }
         self.follow_minimap(cx);
-    }
-
-    /// Only a trainer that can place the player has a run to follow.
-    fn follow_minimap(&mut self, cx: &mut Context<Self>) {
-        let live = self.runs.read(cx).live_run().filter(|(_, run)| self.wanted && run.tracker.is_some());
-        let run = live.and_then(|(game, run)| {
-            let offers = self.library.read(cx).game(game)?.source.maps.clone();
-            Some(LiveRun { offers, run: run.clone() })
-        });
-        self.live_map.update(cx, |live, cx| live.set_run(run, cx));
+        self.reconcile(cx);
     }
 
     /// A closed map whose game has no live trainer lets go of its pins after a while.

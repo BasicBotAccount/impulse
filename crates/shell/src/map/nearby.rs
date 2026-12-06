@@ -12,7 +12,7 @@ use gpui_kit::{Context, Entity, EntityId, Hsla, SharedString, Task, rgb};
 use model::{Map, Point, Ref};
 
 use super::{
-    board::{Board, BoardEvent, Marks, Pinned, plane},
+    board::{Board, BoardEvent, Marks, Pinned, Spot, plane},
     plain,
 };
 use crate::Load;
@@ -34,13 +34,6 @@ pub struct Face {
 pub enum Picture {
     Url(SharedString),
     Kept(Rc<str>),
-}
-
-/// A pin on its map, by id: what MARK FOUND and SHOW ON MAP act on, after the toast too.
-#[derive(Clone)]
-pub struct Spot {
-    pub(super) map: Ref,
-    pub(super) pin: Pinned,
 }
 
 pub struct Toast {

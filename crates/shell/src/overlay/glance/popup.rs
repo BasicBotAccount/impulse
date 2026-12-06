@@ -13,7 +13,7 @@ use tweak_ui::{tokens, widgets::EdgeToasts};
 use super::{Kind, Mode};
 use crate::{
     map::{Maps, Minimap},
-    overlay::{Layer, toast::NearbyToast},
+    overlay::{Layer, toast::NearbyToast, track::TrackStrip},
 };
 
 pub(super) struct Popup {
@@ -38,7 +38,7 @@ pub(super) fn open(kind: Kind, maps: Entity<Maps>, layer: Entity<Layer>, rail: E
         // A toast's window is as tall as its tallest card, the notes' as three: around them it is clear.
         window_background: match kind {
             Kind::Minimap => WindowBackgroundAppearance::Opaque,
-            Kind::Nearby | Kind::Toasts => WindowBackgroundAppearance::Transparent,
+            Kind::Nearby | Kind::Tracking | Kind::Toasts => WindowBackgroundAppearance::Transparent,
         },
         ..Default::default()
     };
@@ -47,6 +47,7 @@ pub(super) fn open(kind: Kind, maps: Entity<Maps>, layer: Entity<Layer>, rail: E
             let card = match kind {
                 Kind::Minimap => Card::Minimap(cx.new(|cx| Minimap::new(maps.read(cx).live_map().clone(), cx))),
                 Kind::Nearby => Card::Nearby(cx.new(|cx| NearbyToast::new(maps, layer, false, cx))),
+                Kind::Tracking => Card::Tracking(cx.new(|cx| TrackStrip::new(maps, layer, false, cx))),
                 Kind::Toasts => Card::Toasts(rail),
             };
             cx.new(|_| card)
@@ -59,6 +60,7 @@ pub(super) fn open(kind: Kind, maps: Entity<Maps>, layer: Entity<Layer>, rail: E
 pub(super) enum Card {
     Minimap(Entity<Minimap>),
     Nearby(Entity<NearbyToast>),
+    Tracking(Entity<TrackStrip>),
     Toasts(Entity<EdgeToasts>),
 }
 
@@ -76,6 +78,7 @@ impl Render for Card {
         match self {
             Card::Minimap(minimap) => div().size_full().border_1().border_color(tokens(cx).color.stroke_2).child(minimap.clone()),
             Card::Nearby(toast) => div().size_full().child(toast.clone()),
+            Card::Tracking(strip) => div().size_full().child(strip.clone()),
             Card::Toasts(rail) => div().size_full().child(rail.clone()),
         }
     }

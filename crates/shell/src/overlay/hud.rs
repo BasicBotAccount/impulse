@@ -3,11 +3,13 @@
 
 mod gear;
 mod layout;
+mod live;
 mod minimap;
 mod mods;
 mod nearby;
 mod pins;
 mod toasts;
+mod track;
 
 use client::{library::Game, storage::Paths};
 use gpui_kit::{
@@ -23,8 +25,8 @@ use tweak_ui::{
 };
 
 use gear::Gear;
-pub(super) use layout::{DOCKS, MINIMAP_DOCK, NEARBY_DOCK, TOASTS_DOCK};
-use layout::{EDGE, GAP, MAP, MAP_DOCK, MINIMAP, MODS, MODS_DOCK, NEARBY, SESSION, TOASTS, TOP};
+pub(super) use layout::{DOCKS, MINIMAP_DOCK, NEARBY_DOCK, TOASTS_DOCK, TRACKING_DOCK};
+use layout::{EDGE, GAP, MAP, MAP_DOCK, MINIMAP, MODS, MODS_DOCK, NEARBY, SESSION, TOASTS, TOP, TRACKING};
 use mods::Mods;
 
 use super::{
@@ -34,6 +36,7 @@ use super::{
     in_game::InGame,
     notes::Notes,
     toast::NearbyToast,
+    track::TrackStrip,
     warning::{Closed, Warning, chip},
 };
 use crate::{
@@ -83,6 +86,7 @@ pub struct Hud {
     settings: Entity<Settings>,
     minimap: Entity<Minimap>,
     nearby: Entity<NearbyToast>,
+    track: Entity<TrackStrip>,
     // The HUD window over the game while Impulse is behind it.
     _glance: Entity<Glance>,
     // PIN HERE's shots hide its layers.
@@ -93,6 +97,7 @@ pub struct Hud {
     mods_tweaks: Tweaks,
     minimap_tweaks: Tweaks,
     nearby_tweaks: Tweaks,
+    track_tweaks: Tweaks,
     toasts_tweaks: Tweaks,
     // SHOW ON MAP's pin, until the map shows it in its dock.
     on_map: Option<Spot>,
@@ -127,11 +132,13 @@ impl Hud {
         let glance = cx.new(|cx| Glance::new(&layer, in_game.clone(), docks.clone(), maps.clone(), notes, settings, cx));
         let minimap = cx.new(|cx| Minimap::new(live_map.clone(), cx));
         let nearby = cx.new(|cx| NearbyToast::new(maps.clone(), layer.clone(), true, cx));
+        let track = cx.new(|cx| TrackStrip::new(maps.clone(), layer.clone(), true, cx));
         let warning = cx.new(|_| Warning::new(settings.clone()));
         let gear = Gear::new(&layer, &hotkeys, &trainers, cx);
         let mods_tweaks = mods::tweaks(settings);
         let minimap_tweaks = minimap::tweaks(&layer, &hotkeys, &trainers, live_map.clone(), cx);
         let nearby_tweaks = nearby::tweaks(&layer, &hotkeys, &trainers, settings, cx);
+        let track_tweaks = track::tweaks(&layer, &hotkeys, &trainers, cx);
         let toasts_tweaks = toasts::tweaks(settings);
         // The focus must not stay in a gone dialog, or Escape would reach nothing.
         cx.subscribe_in(&warning, window, |hud, _, _: &Closed, window, cx| {
@@ -185,6 +192,7 @@ impl Hud {
             Slot::ShowNearby => hud.show_nearby(window, cx),
             Slot::TeleportNearby => hud.maps.update(cx, |maps, cx| maps.teleport_nearby(cx)),
             Slot::TeleportBack => hud.maps.update(cx, |maps, cx| maps.teleport_back(cx)),
+            Slot::TrackNext => hud.maps.update(cx, |maps, cx| maps.track_next(cx)),
         })
         .detach();
         cx.observe_in(&docks, window, |hud, _, window, cx| {
@@ -238,6 +246,7 @@ impl Hud {
             settings: settings.clone(),
             minimap,
             nearby,
+            track,
             _glance: glance,
             in_game,
             warning,
@@ -245,6 +254,7 @@ impl Hud {
             mods_tweaks,
             minimap_tweaks,
             nearby_tweaks,
+            track_tweaks,
             toasts_tweaks,
             on_map: None,
             over: false,
@@ -253,19 +263,6 @@ impl Hud {
         hud.dock_minimap(cx);
         hud.tell_nearby(cx);
         hud
-    }
-
-    /// The toast's choices are prefs; its entity is the map's.
-    fn tell_nearby(&self, cx: &mut Context<Self>) {
-        let choices = self.settings.read(cx).prefs().nearby;
-        let nearby = self.maps.read(cx).live_map().read(cx).nearby().clone();
-        nearby.update(cx, |nearby, cx| nearby.set_settings(choices, cx));
-    }
-
-    /// The cheat list is the page's too: docked only while the HUD is up.
-    fn tell_mods(&self, cx: &mut Context<Self>) {
-        let docked = self.over.then(|| self.settings.read(cx).prefs().mods);
-        self.cheat_list.update(cx, |list, cx| list.set_docked(docked, cx));
     }
 
     fn switched(&mut self, over: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -296,40 +293,6 @@ impl Hud {
         // Last: the question takes the focus from the above.
         if self.layer.read(cx).exclusive() {
             self.warning.update(cx, |warning, cx| warning.entered(window, cx));
-        }
-    }
-
-    /// The live map follows the live run while the minimap's or the Nearby dock is shown.
-    fn dock_minimap(&self, cx: &mut Context<Self>) {
-        let docks = self.docks.read(cx);
-        let (minimap, nearby) = (docks.is_shown(&MINIMAP_DOCK), docks.is_shown(&NEARBY_DOCK));
-        self.maps.update(cx, |maps, cx| maps.set_wanted(minimap, nearby, cx));
-    }
-
-    /// Only a live game with a map has a minimap to toggle.
-    fn minimap_key(&mut self, cx: &mut Context<Self>) {
-        let live = self.runs.read(cx).live().and_then(|live| self.library.read(cx).game(live));
-        if live.is_some_and(|game| !game.source.maps.is_empty()) {
-            self.docks.update(cx, |docks, cx| docks.toggle(&MINIMAP_DOCK, cx));
-        }
-    }
-
-    /// The open game has maps of its own: the minimap follows a record's maps alone, a discovered one has no `Frame`.
-    fn minimapped(&self, cx: &App) -> bool {
-        self.library.read(cx).opened().is_some_and(|game| !game.source.maps.is_empty())
-    }
-
-    /// The dock's minimap lets go of its tiles, its toast of its picture, once not drawn: out of the overlay, the dock
-    /// closed, a game without maps of its own, or (the minimap) no live map.
-    fn let_go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let docks = self.docks.read(cx);
-        let (minimap, nearby) = (docks.is_shown(&MINIMAP_DOCK), docks.is_shown(&NEARBY_DOCK));
-        let drawn = self.over && self.minimapped(cx);
-        if !(drawn && minimap && self.maps.read(cx).live_map().read(cx).ready(cx)) {
-            self.minimap.update(cx, |minimap, cx| minimap.hide(window, cx));
-        }
-        if !(drawn && nearby) {
-            self.nearby.update(cx, |toast, cx| toast.hide(window, cx));
         }
     }
 
@@ -403,6 +366,7 @@ impl Render for Hud {
                     }
                     (MINIMAP, Some(_)) if minimapped => minimap::no_live_map(cx).into_any_element(),
                     (NEARBY, Some(_)) if minimapped => self.nearby.clone().into_any_element(),
+                    (TRACKING, Some(_)) if minimapped => self.track.clone().into_any_element(),
                     (SESSION, Some(game)) if game.installed() => div().p(tk.u(4.)).child(self.session(game, cx)).into_any_element(),
                     (TOASTS, _) => {
                         let (choices, left) = (self.settings.read(cx).prefs().toasts, self.docks.read(cx).on_left(spec));
@@ -414,6 +378,7 @@ impl Render for Hud {
                     MODS => Some(self.mods_tweaks.clone()),
                     MINIMAP => Some(self.minimap_tweaks.clone()),
                     NEARBY => Some(self.nearby_tweaks.clone()),
+                    TRACKING => Some(self.track_tweaks.clone()),
                     TOASTS => Some(self.toasts_tweaks.clone()),
                     _ => None,
                 };
@@ -458,7 +423,7 @@ impl Render for Hud {
                 toolbar("hud-toolbar", t(cx, key::PAGE_OVERLAY), cx)
                     .children(docks::toggles(&self.docks, cx, |spec| match spec.id {
                         MAP => mapped,
-                        MINIMAP | NEARBY => minimapped,
+                        MINIMAP | NEARBY | TRACKING => minimapped,
                         _ => true,
                     }))
                     .child(separator(cx))

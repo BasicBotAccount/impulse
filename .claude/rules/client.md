@@ -12,7 +12,7 @@ The app's logic without GPUI: what `shell`'s entities hold and decide, and the f
 - `storage`: `Paths` names every app file and folder; `Stored<T>`; `migrate` (v1 to v2, run by `app` before the window); `name` (an id as a file name).
 - `media`: the media cache (`load`, `tile`, `path`, `cached`, `forget_missing`, `limit`, `sweep`). `http(s)://` from the CDN, anything else through `Registry::download`. Absent (404; a tile's 403 or 410 too) is kept as an empty file, never asked again.
 - `trainer` (`Sheet`, `Shelf`, `settle`, `step`), `library` (`Game`, `Library`, `scan`, `kept`, `browse`, `Links`, `titles`, `rank`), `profile` (`games.json`), `bindings` (`hotkeys.json`, `rebind`, `shared`), `looks`, `locales`, `run`, `api`, `remote`, `plugins`, `Load`, `wine`.
-- `map`: `state` (`Saved`, the user's state of a map), `pack` (the `.impack` file), `media` (pins' pictures and clips, named `<sha256>.<format>`), `heading`, `nearby`, `player`.
+- `map`: `state` (`Saved`, the user's state of a map), `pack` (the `.impack` file), `media` (pins' pictures and clips, named `<sha256>.<format>`), `heading`, `nearby`, `player`, `route` (the way to a pin: a `Course` in game units, a `Side` of the compass, `next` by distance).
 
 ## Map state
 - `Saved` holds the view and filters, the user's views (this device's, never merged), found flags, hidden map pins, the user's pins, categories, groups and icons (`mine`), and the packs taken in.

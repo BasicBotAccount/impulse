@@ -1,7 +1,7 @@
 //! The sidebar's list: an open group's places, or what the search finds, each with its FOUND box, under MARK ALL AS
 //! FOUND for them all. A row brings its pin up close and opens its card.
 
-use std::rc::Rc;
+use std::{mem, rc::Rc};
 
 use client::map::state::{Face, pack_of};
 use gpui_kit::{
@@ -15,7 +15,7 @@ use i18n::Arg;
 use model::Map;
 use tweak_ui::{
     Role, Text, tokens,
-    widgets::{Check, ListBox, Press, Size, Variant, button, checkbox, clipped, list_option, text},
+    widgets::{Check, ListBox, Press, Size, Variant, button, checkbox, clipped, list_option, segmented, text},
 };
 
 use super::{ICON, Sidebar, hiding_pack, menu::MenuTarget, mine_dot, tri};
@@ -25,6 +25,7 @@ use crate::{
         markers::legible,
         packs::pack_badge,
         plain,
+        reading::reading,
     },
     ui::{
         key,
@@ -68,6 +69,19 @@ impl Sidebar {
                 places.sort_by_cached_key(|place| !board.named(place));
             }
             (self.listed, self.shown) = (Some(Listed { places: places.into(), about: Vec::new() }), SHOWN);
+            self.resort = self.nearest;
+        }
+        if mem::take(&mut self.resort)
+            && let Some(Listed { places, about }) = &mut self.listed
+        {
+            // Without a fix there is no order; unplaced ones go last.
+            let mut away: Vec<_> = places
+                .iter()
+                .map(|place| (board.course_to_place(place).map_or(f64::MAX, |course| course.distance), place.clone()))
+                .collect();
+            away.sort_by(|a, b| a.0.total_cmp(&b.0));
+            *places = away.into_iter().map(|(_, place)| place).collect();
+            about.clear();
         }
         let shown = self.shown;
         let Some(Listed { places, about }) = &mut self.listed else { unreachable!("made above") };
@@ -103,6 +117,28 @@ impl Sidebar {
             .child(mark_all)
             .child(clipped("map-found-all-name", Text::Label, mark_label).flex_1().min_w_0().text_color(tk.color.text_2))
             .child(text(Text::Meta, label.clone(), cx).text_color(tk.color.text_3));
+        // Where the trainer places the player and the game runs: their order and the way to the nearest.
+        let controls = board.can_track().then(|| {
+            let (name, options) = (t(cx, key::MAP_SORT), [t(cx, key::MAP_SORT_DEFAULT), t(cx, key::MAP_SORT_NEAREST)]);
+            let sort = segmented("map-sort", name.clone(), options, usize::from(self.nearest), {
+                let sidebar = cx.weak_entity();
+                move |at, _, cx| {
+                    sidebar
+                        .update(cx, |sidebar, cx| {
+                            sidebar.nearest = at == 1;
+                            sidebar.listed = None;
+                            cx.notify();
+                        })
+                        .ok();
+                }
+            });
+            let among = places.clone();
+            let nearest = button("map-track-nearest", t(cx, key::MAP_ROUTE_NEAREST), Variant::Outline, Role::Neutral, Size::Sm, cx)
+                .on_press(cx.listener(move |sidebar, _, _, cx| sidebar.board.update(cx, |board, cx| board.track_nearest(&among, cx))));
+            let sort =
+                h_flex().gap(tk.u(2.5)).items_center().child(text(Text::Label, name, cx).text_color(tk.color.text_3)).child(sort.flex_1());
+            v_flex().gap(tk.u(2.)).px(tk.u(3.5)).pb(tk.u(1.5)).child(sort).child(nearest)
+        });
         if count == 0 {
             let empty = text(Text::Hint, t(cx, key::MAP_NO_MATCHES), cx).px(tk.u(3.5)).text_color(tk.color.text_4);
             return vec![header.into_any_element(), empty.into_any_element()];
@@ -113,6 +149,7 @@ impl Sidebar {
             .enumerate()
             .filter_map(|(index, (place, about))| {
                 let Row { name, found, hidden, face, color, selected, badge } = row(map, board, place, cx)?;
+                let far = board.course_to_place(place).map(|course| reading(&course, cx));
                 let glyph = self.images.glyph(board.icon(face.as_ref(), cx), legible(color, cx), ICON, window, cx);
                 let toggled = place.clone();
                 let mark = checkbox(("map-place-found", index), t(cx, key::MAP_MARK_FOUND), found, cx).mt(px(2.)).on_press(cx.listener(
@@ -144,6 +181,7 @@ impl Sidebar {
                     .child(mark)
                     .child(glyph)
                     .child(words)
+                    .children(far.map(|far| text(Text::Meta, far, cx).flex_none().text_color(tk.color.text_3)))
                     .children(badge)
                     .on_activate(cx.listener(move |sidebar, _, _, cx| {
                         sidebar.board.update(cx, |board, cx| match &opened {
@@ -159,7 +197,9 @@ impl Sidebar {
             Place::Mine(id) => board.mark.as_ref() == Some(id),
         });
         let list = ListBox::new(v_flex().id("map-places"), label, current).rows(rows);
-        let mut body = vec![header.into_any_element(), list.into_any_element()];
+        let mut body = vec![header.into_any_element()];
+        body.extend(controls.map(IntoElement::into_any_element));
+        body.push(list.into_any_element());
         let more = SHOWN.min(count - about.len());
         if more > 0 {
             let label = tf(cx, key::MAP_SHOW_MORE, &[("count", Arg::Num(more as f64))]);

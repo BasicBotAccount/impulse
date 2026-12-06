@@ -26,6 +26,7 @@ pub(super) const HUD_LAYER: u32 = 0;
 pub(super) const GLANCE_LAYER: u32 = 1;
 pub(super) const NEARBY_LAYER: u32 = 2;
 pub(super) const TOASTS_LAYER: u32 = 3;
+pub(super) const TRACKING_LAYER: u32 = 4;
 // Past it the overlay enters anyway: a small windowed game.
 const MAIN_WINDOW_WITHIN: Duration = Duration::from_secs(60);
 const MAIN_WINDOW_POLL: Duration = Duration::from_millis(500);
@@ -256,7 +257,7 @@ impl InGame {
         let (layers, veil) = (self.layers.as_ref()?, self.veil.as_ref()?);
         veil.shots.set(veil.shots.get() + 1);
         // Every layer: one whose mirror is being replaced still shows its old frame.
-        for layer in [HUD_LAYER, GLANCE_LAYER, NEARBY_LAYER, TOASTS_LAYER] {
+        for layer in [HUD_LAYER, GLANCE_LAYER, NEARBY_LAYER, TOASTS_LAYER, TRACKING_LAYER] {
             layers.hide(layer);
         }
         Some(Veiled(veil.clone()))

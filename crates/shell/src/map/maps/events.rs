@@ -7,7 +7,7 @@ use gpui_kit::{Context, Entity, EventEmitter, RenderImage, SharedString};
 use model::Failure;
 
 use super::{
-    super::board::{Board, BoardEvent, Found},
+    super::board::{Board, BoardEvent, Found, Spot},
     Maps,
 };
 
@@ -40,18 +40,29 @@ impl Maps {
     /// Only TELEPORT moves the player through the live board; only MARK FOUND marks through `Then::Found`. Either board's
     /// teleport is the one TELEPORT BACK undoes.
     pub(super) fn hear_boards(board: &Entity<Board>, live: &Entity<Board>, cx: &mut Context<Self>) {
-        cx.subscribe(live, |maps, _, event: &BoardEvent, cx| {
-            if let BoardEvent::Teleported { to, from } = event {
+        cx.subscribe(live, |maps, _, event: &BoardEvent, cx| match event {
+            BoardEvent::Teleported { to, from } => {
                 maps.landed(*from, *to, cx);
                 if let Some(name) = maps.teleporting.take() {
                     cx.emit(MapsEvent::Teleported { went: Went::Pin(name), back: maps.back.is_some() });
                 }
             }
+            BoardEvent::Installed { .. } => maps.reconcile(cx),
+            _ => {}
         })
         .detach();
-        cx.subscribe(board, |maps, _, event: &BoardEvent, cx| match event {
+        cx.subscribe(board, |maps, board, event: &BoardEvent, cx| match event {
             BoardEvent::Found(found) => cx.emit(MapsEvent::Found(found.clone())),
             BoardEvent::Teleported { to, from } => maps.landed(*from, *to, cx),
+            BoardEvent::Track(Some(pin)) => {
+                if let Some(map) = board.read(cx).id().cloned() {
+                    maps.track(Spot { map, pin: pin.clone() }, cx);
+                }
+            }
+            BoardEvent::Track(None) => maps.stop_tracking(cx),
+            BoardEvent::TrackNext => maps.track_next(cx),
+            // What was found or deleted, or a map that came in, may be the tracked pin's.
+            BoardEvent::Filtered | BoardEvent::MarkDeleted | BoardEvent::Installed { .. } => maps.reconcile(cx),
             _ => {}
         })
         .detach();

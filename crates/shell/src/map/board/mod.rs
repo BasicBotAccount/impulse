@@ -1,6 +1,7 @@
 //! The shown map and what the user did with it, shared by the stage, the sidebar and the card.
 //! They observe it; it notifies on what a person does (clicks, typing, the player's position), never per frame.
 
+mod course;
 mod groups;
 mod icons;
 mod listing;
@@ -31,7 +32,7 @@ pub use groups::{GroupEdit, Home};
 pub use listing::{Marks, Place};
 pub use media::{Attach, Target};
 pub use packs::{Changed, Compare};
-pub use spot::{Found, Pinned, Then};
+pub use spot::{Found, Pinned, Spot, Then};
 pub use teleport::Abilities;
 
 use listing::Scope;
@@ -68,6 +69,10 @@ pub enum BoardEvent {
     Found(Found),
     /// A pin of the user's was deleted.
     MarkDeleted,
+    /// TRACK THIS PIN (`None`: STOP): `Maps` owns what is tracked.
+    Track(Option<Pinned>),
+    /// NEXT UNFOUND.
+    TrackNext,
     /// A word of a pin of the user's in a group changed: what a list or a search holds, not what the map counts.
     Relisted,
 }
@@ -126,6 +131,8 @@ pub struct Board {
     pub changed: Option<Rc<Changed>>,
     // Done once the map asked for is in.
     waiting: Option<Then>,
+    // What `Maps` tracks, as this board draws it.
+    route: Option<course::Route>,
     _fixes: Option<(Lease, Subscription)>,
 }
 
@@ -180,6 +187,7 @@ impl Board {
             compare: None,
             changed: None,
             waiting: None,
+            route: None,
             _fixes: None,
         }
     }
@@ -265,6 +273,7 @@ impl Board {
         };
         (self.map, self.selected, self.haystacks) = (Load::Ready(map), selected, Vec::new());
         self.index();
+        self.index_route();
         self.recount();
         self.want_icons(cx);
         self.watch(cx);

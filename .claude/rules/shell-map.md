@@ -8,7 +8,7 @@ paths:
 The map's model, the modal, the minimap and their parts. The `Tracker` and the `Run` they follow are `run`'s. The state and heading are `client::map`.
 
 ## Surface
-- `Maps`: the open game's offers, the chosen map, its load, the runs both boards follow; `is_open`, `mapped`, `live_map`, `pictures`, `set_wanted`, `pin_here`, `mark_nearby`, `nearby_spot`, `reveal`, `teleport_nearby`, `teleport_back`, `refresh`, `import`. Emits `MapsEvent` (`Retile`, `PinWithShot`, `Imported`, and the keys' answers: `Teleported`, `Found`, `Pinned`).
+- `Maps`: the open game's offers, the chosen map, its load, the runs both boards follow; `is_open`, `mapped`, `live_map`, `pictures`, `set_wanted`, `pin_here`, `mark_nearby`, `nearby_spot`, `reveal`, `teleport_nearby`, `teleport_back`, `track`, `stop_tracking`, `track_next`, `tracking`, `refresh`, `import`. Emits `MapsEvent` (`Retile`, `PinWithShot`, `Imported`, and the keys' answers: `Teleported`, `Found`, `Pinned`).
 - `Titles`: every source's titles in the content locale; `ready`, `refresh`.
 - `MapView`: the modal (`show`, `hide`, `set_docked`), `linker` (LINK A MAP), `make_room` (the map tour's route); emits `MapEvent` (`Close`, `Up`, `Tour`). `map_panel` is the page's preview.
 - `picture`, `fill`, `faint`: a pin's picture over its stand-in, its decoded image freed once no frame draws it; the Nearby toast's too.
@@ -35,6 +35,9 @@ The map's model, the modal, the minimap and their parts. The `Tracker` and the `
 - PIN HERE writes on the big board only, for the live run of the game whose maps are listed, at the tracker's next fix for the same run, map and frame; once placed, `MapsEvent::Pinned` with a small copy of its shot.
 - The keys' answers: `Teleported` says where a TELEPORT key took the player (`Went`: the pin taken at the press, or back; the live board moves the player for them alone) and whether TELEPORT BACK can return; `Found` comes from the big board's `Then::Found` (`BoardEvent::Found`: the pin, its group and the group's count after).
 - TELEPORT BACK is the live run's, whatever page shows and whether a board follows the run: from either board's last teleport (`BoardEvent::Teleported`'s `from`, the tracker's last fix with its height at the press) it goes exactly to `from` through the run's session, then forth to `to`, back and forth.
+- Tracking a pin: `Maps` owns the one `Tracked` (a `Spot` and its group's `Link`, which outlives the pin); each board holds a `Route` projection (`Board::set_route`), valid while it holds that map, and the stage, the card, the list and the strip read it. Commands are board methods that emit `BoardEvent::Track` and `TrackNext`; `Maps` hears the big board. It needs a live run and ends with it. A found target moves it to the nearest unfound pin of its group (none: it ends); one deleted ends it (`reconcile`). The live map holds the tracked map first (`LiveMap::prefer`), so the HUD reads the way to it. Distances are game units, never metres; the strip, the list's Nearest sort and the HUD's TRACKING dock read `reading`.
+- NEXT UNFOUND from a key needs a fix, so the live map must follow the run: one of the MINIMAP, NEARBY or TRACKING docks shown. A list sorted by Nearest orders again on each fix and keeps its length; TRACK NEAREST UNFOUND takes the nearest of the places it lists.
+- The minimap draws a tracked pin alone: no other pin, mark or rise, and the route's line.
 - A closed map forgets its pins after 3 minutes unless a trainer is live in its game; `open` cancels that.
 
 ## Loading

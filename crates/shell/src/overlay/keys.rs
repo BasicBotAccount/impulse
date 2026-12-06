@@ -21,10 +21,11 @@ pub(crate) enum Slot {
     ShowNearby,
     TeleportNearby,
     TeleportBack,
+    TrackNext,
 }
 
 impl Slot {
-    pub const ALL: [Slot; 9] = [
+    pub const ALL: [Slot; 10] = [
         Slot::Minimap,
         Slot::ZoomIn,
         Slot::ZoomOut,
@@ -34,6 +35,7 @@ impl Slot {
         Slot::ShowNearby,
         Slot::TeleportNearby,
         Slot::TeleportBack,
+        Slot::TrackNext,
     ];
 
     pub fn default_key(self) -> Key {
@@ -48,6 +50,7 @@ impl Slot {
             Slot::ShowNearby => Key::new(CTRL_SHIFT, b'N'),
             Slot::TeleportNearby => Key::new(CTRL_SHIFT, b'T'),
             Slot::TeleportBack => Key::new(CTRL_SHIFT, b'B'),
+            Slot::TrackNext => Key::new(CTRL_SHIFT, b'R'),
         }
     }
 }
@@ -70,6 +73,7 @@ struct Saved {
     show_nearby: Option<Vec<u8>>,
     teleport_nearby: Option<Vec<u8>>,
     teleport_back: Option<Vec<u8>>,
+    track_next: Option<Vec<u8>>,
 }
 
 impl Saved {
@@ -84,6 +88,7 @@ impl Saved {
             Slot::ShowNearby => &self.show_nearby,
             Slot::TeleportNearby => &self.teleport_nearby,
             Slot::TeleportBack => &self.teleport_back,
+            Slot::TrackNext => &self.track_next,
         }
     }
 
@@ -98,6 +103,7 @@ impl Saved {
             Slot::ShowNearby => &mut self.show_nearby,
             Slot::TeleportNearby => &mut self.teleport_nearby,
             Slot::TeleportBack => &mut self.teleport_back,
+            Slot::TrackNext => &mut self.track_next,
         }
     }
 

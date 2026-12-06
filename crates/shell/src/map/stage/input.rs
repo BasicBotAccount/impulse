@@ -15,7 +15,9 @@ use super::{
 };
 use crate::{
     Load,
-    map::keys::{Follow, MarkFound, North, PanDown, PanLeft, PanRight, PanUp, TeleportSelected, TurnLeft, TurnRight, ZoomIn, ZoomOut},
+    map::keys::{
+        Follow, MarkFound, North, PanDown, PanLeft, PanRight, PanUp, TeleportSelected, TrackSelected, TurnLeft, TurnRight, ZoomIn, ZoomOut,
+    },
 };
 
 // Zoom levels per wheel line.
@@ -69,6 +71,7 @@ impl Stage {
             .on_action(cx.listener(|stage, _: &Follow, _, cx| stage.toggle_follow(cx)))
             .on_action(cx.listener(|stage, _: &MarkFound, _, cx| stage.board.update(cx, |board, cx| board.toggle_selected_found(cx))))
             .on_action(cx.listener(|stage, _: &TeleportSelected, _, cx| stage.board.update(cx, |board, cx| board.teleport_to_selected(cx))))
+            .on_action(cx.listener(|stage, _: &TrackSelected, _, cx| stage.board.update(cx, |board, cx| board.track_selected(cx))))
             .on_scroll(cx.listener(|stage, event, _, cx| stage.wheel(event, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::pressed))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::pressed_right))

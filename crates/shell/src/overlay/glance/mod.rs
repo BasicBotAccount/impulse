@@ -21,8 +21,8 @@ use topmost::Area;
 use super::{
     Layer, Playing,
     docks::{self, Docks, Spec},
-    hud::{MINIMAP_DOCK, NEARBY_DOCK, TOASTS_DOCK},
-    in_game::{GLANCE_LAYER, InGame, InGameEvent, NEARBY_LAYER, TOASTS_LAYER},
+    hud::{MINIMAP_DOCK, NEARBY_DOCK, TOASTS_DOCK, TRACKING_DOCK},
+    in_game::{GLANCE_LAYER, InGame, InGameEvent, NEARBY_LAYER, TOASTS_LAYER, TRACKING_LAYER},
     notes::Notes,
 };
 use crate::{
@@ -43,6 +43,7 @@ enum Mode {
 enum Kind {
     Minimap,
     Nearby,
+    Tracking,
     Toasts,
 }
 
@@ -51,19 +52,21 @@ impl Kind {
         match self {
             Kind::Minimap => &MINIMAP_DOCK,
             Kind::Nearby => &NEARBY_DOCK,
+            Kind::Tracking => &TRACKING_DOCK,
             Kind::Toasts => &TOASTS_DOCK,
         }
     }
 
     /// It shows the live map: while its dock shows, the map follows the player.
     fn mapped(self) -> bool {
-        matches!(self, Kind::Minimap | Kind::Nearby)
+        matches!(self, Kind::Minimap | Kind::Nearby | Kind::Tracking)
     }
 
     fn layer(self) -> u32 {
         match self {
             Kind::Minimap => GLANCE_LAYER,
             Kind::Nearby => NEARBY_LAYER,
+            Kind::Tracking => TRACKING_LAYER,
             Kind::Toasts => TOASTS_LAYER,
         }
     }
@@ -123,7 +126,7 @@ pub(super) struct Glance {
     // The run is live and the overlay has not opened: the note that it is ready shows once the game is in front and the
     // overlay can go in as it would.
     greet: bool,
-    panes: [Pane; 3],
+    panes: [Pane; 4],
     in_game: Entity<InGame>,
     wake: mpsc::UnboundedSender<()>,
     _calls: Task<()>,
@@ -220,7 +223,7 @@ impl Glance {
             following: false,
             hidden,
             greet: false,
-            panes: [Pane::new(Kind::Minimap), Pane::new(Kind::Nearby), Pane::new(Kind::Toasts)],
+            panes: [Pane::new(Kind::Minimap), Pane::new(Kind::Nearby), Pane::new(Kind::Tracking), Pane::new(Kind::Toasts)],
             in_game,
             wake,
             _calls: calls,
@@ -273,6 +276,7 @@ impl Glance {
         let shows = match kind {
             Kind::Minimap => self.live.read(cx).placed(),
             Kind::Nearby => self.nearby.read(cx).popup().is_some(),
+            Kind::Tracking => self.live.read(cx).tracks(cx),
             Kind::Toasts => !self.notes.read(cx).rail().read(cx).is_empty(),
         };
         let want = game.filter(|_| shows).and_then(|game| {

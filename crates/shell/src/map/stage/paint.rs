@@ -19,11 +19,12 @@ use super::{
     label::{LabelStyle, text},
     marks::drawn_at,
     pins::{self, GROUP_RADIUS},
+    route::Routing,
 };
 use crate::{
     Load,
     map::{
-        board::{Changed, Marks, Pinned},
+        board::{Changed, Marks, Pinned, Place},
         markers::{Look, Marker, SIZE, ink},
     },
     ui::assets::Icon,
@@ -51,6 +52,7 @@ struct Shot<'a> {
     look: &'a PaintLook,
     // What the packs change, while WITH PACKS.
     changed: Option<Rc<Changed>>,
+    route: Option<Routing>,
 }
 
 impl Stage {
@@ -82,6 +84,11 @@ impl Stage {
                     mark,
                     look: paint_look,
                     changed: board.changed.clone(),
+                    route: board.routed().map(|to| Routing {
+                        distance: board.course(&to).map(|course| course.distance),
+                        at: to.at,
+                        place: to.place,
+                    }),
                 },
             )
         };
@@ -182,8 +189,10 @@ impl Stage {
             }
 
             let markers = self.markers(&map, &camera, cx);
+            // The minimap of a tracked pin shows it alone.
+            let alone = self.live.is_some() && shot.route.is_some();
             let off = |(x, y): (f64, f64)| x < -SIZE.0 || y < -GROUP_RADIUS || x > area.0 + SIZE.0 || y > area.1 + SIZE.1;
-            for marker in markers.iter() {
+            for marker in markers.iter().filter(|_| !alone) {
                 let (x, y) = camera.to_view(marker.at, area);
                 if off((x, y)) {
                     continue;
@@ -208,26 +217,35 @@ impl Stage {
                 }
             }
             // The hovered pin over the rest, again by iterating: nothing is collected per frame.
-            for marker in markers.iter().filter(|marker| marker.count == 1) {
+            for marker in markers.iter().filter(|marker| !alone && marker.count == 1) {
                 let at = camera.to_view(marker.at, area);
                 if !off(at) && self.look(marker.pin, selected) == Look::Hovered {
                     self.paint_marker(&shot, marker.pin, at, window, cx);
                 }
             }
             // The selected pin shows even when a filter or a group hides it, and over the rest.
-            if let Some(pin) = selected {
+            if let Some(pin) = selected.filter(|_| !alone) {
                 let tip = camera.to_view(map.pins[pin].at, area);
                 self.paint_marker(&shot, pin, tip, window, cx);
             }
             let (open, moving) = (shot.mark.as_deref(), self.moving(&camera));
-            self.paint_marks(&shot.marks, open, moving.as_ref(), &camera, paint_look.palette, window, cx);
-            if let Some(changed) = &shot.changed {
+            if !alone {
+                self.paint_marks(&shot.marks, open, moving.as_ref(), &camera, paint_look.palette, window, cx);
+            }
+            if let Some(changed) = shot.changed.as_ref().filter(|_| !alone) {
                 self.paint_changes(&map, changed, &shot.marks, (open, moving.as_ref()), &camera, paint_look, window, cx);
             }
-            let pins =
-                markers.iter().filter(|marker| marker.count == 1).filter_map(|marker| Some((marker.at, map.pins[marker.pin].position?)));
-            let marks = shot.marks.order(open).filter_map(|mark| Some((drawn_at(mark, moving.as_ref()), mark.position?)));
+            let pins = markers
+                .iter()
+                .filter(|marker| !alone && marker.count == 1)
+                .filter_map(|marker| Some((marker.at, map.pins[marker.pin].position?)));
+            let marks =
+                shot.marks.order(open).filter(|_| !alone).filter_map(|mark| Some((drawn_at(mark, moving.as_ref()), mark.position?)));
             self.paint_rises(&map, pins.chain(marks), &camera, paint_look, window, cx);
+            if let Some(route) = &shot.route {
+                self.paint_route(route, &camera, paint_look, window, cx);
+                self.paint_target(&shot, route, &camera, window, cx);
+            }
 
             // Over the pins, as place names are on a map.
             for (label, line) in map.labels.iter().zip(&self.shown.labels).filter(|(label, _)| prefs.look.labels && shows(label.zoom)) {
@@ -296,11 +314,30 @@ impl Stage {
     }
 
     fn paint_marker(&mut self, shot: &Shot, index: usize, tip: Pixel, window: &mut Window, cx: &App) {
+        let look = self.look(index, shot.selected);
+        self.paint_marker_as(shot, index, tip, look, window, cx);
+    }
+
+    fn paint_marker_as(&mut self, shot: &Shot, index: usize, tip: Pixel, look: Look, window: &mut Window, cx: &App) {
         let pin = &shot.map.pins[index];
-        let (look, found) = (self.look(index, shot.selected), shot.saved.found(&pin.id));
+        let found = shot.saved.found(&pin.id);
         let fill = shot.map.categories[pin.group.0].color;
         let marker = Marker { fill, look, found, level: pin.level };
         self.paint_grouped(marker, Some(&Face::Map(pin.group)), tip, shot.look.palette, window, cx);
+    }
+
+    /// The tracked pin as a selected one, over the rest: it shows where a filter or a group hides it too.
+    fn paint_target(&mut self, shot: &Shot, route: &Routing, camera: &Camera, window: &mut Window, cx: &App) {
+        let tip = camera.to_view(route.at, self.size());
+        match &route.place {
+            Place::Map(index) => self.paint_marker_as(shot, *index, tip, Look::Selected, window, cx),
+            Place::Mine(id) => {
+                let Some(mark) = shot.saved.pin(id) else { return };
+                let (marks, found) = (&shot.marks, shot.saved.found_mine(mark));
+                let marker = Marker { fill: marks.layers.color_of(mark), look: Look::Selected, found, level: None };
+                self.paint_grouped(marker, marks.layers.face_of(mark), tip, shot.look.palette, window, cx);
+            }
+        }
     }
 }
 

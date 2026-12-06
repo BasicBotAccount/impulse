@@ -16,6 +16,7 @@ mod over;
 mod settings;
 mod shot;
 mod toast;
+mod track;
 mod unavailable;
 mod warning;
 mod wine;

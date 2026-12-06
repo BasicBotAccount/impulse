@@ -23,13 +23,13 @@ use tweak_ui::{
 use super::{
     Card, Confirm,
     media::paste_into,
-    parts::{action, badge, field_height, foot, found, head, labelled, name, named, section, title},
+    parts::{action, badge, field_height, foot, found, head, labelled, name, named, section, title, track},
 };
 use crate::{
     Load,
     map::{
         axis,
-        board::{Board, Target, plane},
+        board::{Board, Pinned, Target, plane},
         decimal,
         groups::{GroupPicker, IconPicker, icon_name, swatches, worn},
         kind,
@@ -204,7 +204,8 @@ impl Card {
             let id = id.clone();
             self.teleport(board.can_teleport_to_mark(map, mark), move |board, cx| board.teleport_to_mark(&id, cx), cx)
         });
-        Some(self.frame("mark-card", parts, foot(found, teleport, board.running(), cx), cx))
+        let track = track(board, map, Pinned::Mine(id.clone()), cx);
+        Some(self.frame("mark-card", parts, foot(found, teleport, track, board.running(), cx), cx))
     }
 
     /// My map's pin, every part of it to change.

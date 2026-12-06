@@ -127,6 +127,7 @@ pub(super) fn spec(slot: Option<Slot>) -> (Target, &'static str, Message) {
         Some(Slot::ShowNearby) => (target("show-nearby"), "show-nearby-hotkey", key::OVERLAY_SHOW_NEARBY_HOTKEY),
         Some(Slot::TeleportNearby) => (target("teleport-nearby"), "teleport-nearby-hotkey", key::OVERLAY_TELEPORT_NEARBY_HOTKEY),
         Some(Slot::TeleportBack) => (target("teleport-back"), "teleport-back-hotkey", key::OVERLAY_TELEPORT_BACK_HOTKEY),
+        Some(Slot::TrackNext) => (target("track-next"), "track-next-hotkey", key::OVERLAY_TRACK_NEXT_HOTKEY),
     }
 }
 

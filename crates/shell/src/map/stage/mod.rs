@@ -14,6 +14,7 @@ mod paint;
 mod pins;
 mod player;
 mod rise;
+mod route;
 mod spot;
 mod tiles;
 
@@ -102,6 +103,8 @@ struct Shown {
     target: Option<Point>,
     // The minimap's Nearby pin and its index, found once per pin.
     nearby: Option<(Rc<str>, Option<usize>)>,
+    // The route's distance as worded, made when the whole number changes.
+    route: Option<(i64, SharedString)>,
 }
 
 impl Shown {
@@ -214,6 +217,8 @@ impl Stage {
             | BoardEvent::Teleported { .. }
             | BoardEvent::Found(_)
             | BoardEvent::MarkDeleted
+            | BoardEvent::Track(_)
+            | BoardEvent::TrackNext
             | BoardEvent::Relisted => {}
             BoardEvent::Bring { to, close } => {
                 let board = board.read(cx);
@@ -463,6 +468,11 @@ impl Render for Stage {
         let layer = div().id("map-canvas").relative().size_full().track_focus(&self.focus).key_context(STAGE);
         let layer =
             self.bind_keys(layer, cx).child(canvas).children(self.chip(&map, board, window, cx)).children(self.spot(&map, board, cx));
-        stage.child(layer).child(self.readout(board, cx)).children(corner(self, Some(&map))).into_any_element()
+        stage
+            .child(layer)
+            .child(self.readout(board, cx))
+            .children(self.strip(board, cx))
+            .children(corner(self, Some(&map)))
+            .into_any_element()
     }
 }

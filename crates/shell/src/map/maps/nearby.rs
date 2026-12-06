@@ -5,10 +5,7 @@ use gpui_kit::{App, Context, SharedString};
 use model::Ref;
 
 use super::{
-    super::{
-        board::{Pinned, Then},
-        nearby::Spot,
-    },
+    super::board::{Pinned, Spot, Then},
     Maps,
 };
 

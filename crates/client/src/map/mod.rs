@@ -5,4 +5,5 @@ pub mod media;
 pub mod nearby;
 pub mod pack;
 pub mod player;
+pub mod route;
 pub mod state;

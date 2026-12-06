@@ -574,6 +574,25 @@ map-turn = Turn the map
 map-turn-key = Q E · Ctrl or wheel drag
 map-north = North up
 map-north-key = N
+map-route-track = Track this pin
+map-route-track-key = R
+map-route-stop-tracking = Stop tracking
+map-route-next = Next unfound
+map-route-nearest = Track nearest unfound
+map-sort = Sort
+map-sort-default = Default
+map-sort-nearest = Nearest
+map-route-stop = Stop
+map-route-off = Start the game to track.
+map-route-waiting = Waiting for your position
+map-side-n = N
+map-side-ne = NE
+map-side-e = E
+map-side-se = SE
+map-side-s = S
+map-side-sw = SW
+map-side-w = W
+map-side-nw = NW
 
 ## Overlay
 
@@ -629,6 +648,10 @@ overlay-teleport-nearby-hotkey = Teleport to nearby
 overlay-teleport-nearby-hotkey-hint = moves you to the Nearby pin where the trainer can
 overlay-teleport-back-hotkey = Teleport back
 overlay-teleport-back-hotkey-hint = moves you back to where you were before the last teleport
+overlay-track-next-hotkey = Track next unfound
+overlay-track-next-hotkey-hint = tracks the nearest unfound pin, and the next one on each press
+overlay-dock-tracking = Tracking
+overlay-tracking-sample = Press Track on a pin to follow it here
 overlay-teleported-back = Where you were
 overlay-back = Back
 overlay-settings = Overlay settings

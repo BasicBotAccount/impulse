@@ -6,7 +6,7 @@ use tweak_ui::widgets::EDGE_AREA;
 use crate::{
     overlay::{
         docks::{self, Spec},
-        toast,
+        toast, track,
     },
     ui::{assets::Icon, key},
 };
@@ -17,6 +17,7 @@ pub(super) const SESSION: &str = "session";
 pub(super) const MINIMAP: &str = "minimap";
 pub(super) const NEARBY: &str = "nearby";
 pub(super) const TOASTS: &str = "toasts";
+pub(super) const TRACKING: &str = "tracking";
 // The top bar's height, where the docks start; the screen edge's margin; the first columns' widths.
 pub(super) const TOP: f32 = 88.;
 pub(super) const EDGE: f32 = 24.;
@@ -99,8 +100,22 @@ pub(in crate::overlay) static TOASTS_DOCK: Spec = Spec {
     edge: true,
 };
 
+// Over the game while Impulse is behind it, while a pin is tracked. As tall as its strip.
+pub(in crate::overlay) static TRACKING_DOCK: Spec = Spec {
+    id: TRACKING,
+    title: key::OVERLAY_DOCK_TRACKING,
+    icon: Icon::Navigation,
+    first: tracking_first,
+    smallest: None,
+    shown: false,
+    body_moves: true,
+    fits: true,
+    edge: false,
+};
+
 /// The toolbar's order.
-pub(in crate::overlay) static DOCKS: [&Spec; 6] = [&MODS_DOCK, &MAP_DOCK, &SESSION_DOCK, &MINIMAP_DOCK, &NEARBY_DOCK, &TOASTS_DOCK];
+pub(in crate::overlay) static DOCKS: [&Spec; 7] =
+    [&MODS_DOCK, &MAP_DOCK, &SESSION_DOCK, &MINIMAP_DOCK, &NEARBY_DOCK, &TRACKING_DOCK, &TOASTS_DOCK];
 
 fn list_first(screen: Size<Pixels>) -> Bounds<Pixels> {
     Bounds::new(point(px(EDGE), px(TOP)), size(px(LIST), screen.height - px(TOP + EDGE)))
@@ -117,6 +132,12 @@ fn side_first(screen: Size<Pixels>) -> Bounds<Pixels> {
 
 fn minimap_first(_: Size<Pixels>) -> Bounds<Pixels> {
     Bounds::new(point(px(EDGE), px(TOP)), size(px(SIDE), px(SIDE)))
+}
+
+/// Under the session, on the right.
+fn tracking_first(screen: Size<Pixels>) -> Bounds<Pixels> {
+    let session = side_first(screen);
+    Bounds::new(point(session.origin.x, session.bottom() + px(GAP)), size(session.size.width, docks::tall(track::TALLEST)))
 }
 
 fn nearby_first(_: Size<Pixels>) -> Bounds<Pixels> {

@@ -17,6 +17,13 @@ pub struct Found {
     pub tally: Option<Tally>,
 }
 
+/// A pin on its map, by id: what MARK FOUND, SHOW ON MAP and tracking act on, after the toast too.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Spot {
+    pub(in crate::map) map: Ref,
+    pub(in crate::map) pin: Pinned,
+}
+
 /// A pin by id: another copy of its map may hold it at another index.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Pinned {
