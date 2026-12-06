@@ -27,6 +27,7 @@ One entity per slice owns its state and emits events; views read it and send its
 - `Cues`: the only caller of `sound`, one task off the UI thread, only the newest waiting cue plays.
 - `Help`: tours as data (`tours.rs`), HELP's search, the window's `Tours`. Onboarding once on a fresh install after the startup notices settle; the map tour only from the map. A tour ends as the HUD comes up.
 - Also: `Folders`, `Plugins` (one command at a time; `approve` takes the digest of the card shown), `Resources` (the user's map data is never cleared), `TrayIcon` (icon, menu, quitting), `placement` (`window.json`; a fullscreen or minimized window is not saved, and fullscreen drops a waiting save), `Sources` (`SourcesChanged`, once per burst), `About::Link` (the one place for the project's addresses).
+- A `model::trouble` reported anywhere opens its dialog at once, over whatever is up, one at a time (`page/trouble_notice.rs`). A new known case: a `Trouble`, its report where it is seen, its words there.
 - Startup notices, in order: `Disclaimer`, `SetupNotice`, `SignedOut`, `UpdateNotice`, each waiting for those before it (`ahead`). `HostedGame` holds the `--game` exe until they settle and an account is known, then hands it to `Runs::resume`.
 
 ## Rules

@@ -7,6 +7,7 @@ use std::{
 };
 
 use anyhow::{Result, anyhow, bail, ensure};
+use model::trouble::{self, Trouble};
 use ureq::{Agent, RequestBuilder, config::AutoHeaderValue, http::HeaderValue, typestate::WithoutBody};
 use url::{Host, Url};
 
@@ -41,6 +42,8 @@ const USER_AGENT: &str = concat!("Impulse/", env!("CARGO_PKG_VERSION"));
 pub const MAX_BODY: u64 = 64 << 20;
 const MAX_REDIRECTS: usize = 5;
 const STALL: Duration = Duration::from_secs(30);
+// Windows refuses the socket: a firewall's or antivirus's rule for this app.
+const WSAEACCES: i32 = 10013;
 
 pub struct Response {
     pub status: u16,
@@ -117,7 +120,12 @@ fn failed(op: &str, url: &Url, error: ureq::Error) -> anyhow::Error {
             anyhow::Error::new(Refused).context(format!("{op} {host}: no public address"))
         }
         ureq::Error::BadUri(_) | ureq::Error::RequireHttpsOnly(_) => anyhow!("{op} {host}: bad URL"),
-        other => anyhow::Error::new(other).context(format!("{op} {host}")),
+        other => {
+            if matches!(&other, ureq::Error::Io(e) if e.raw_os_error() == Some(WSAEACCES)) {
+                trouble::report(Trouble::NetworkBlocked);
+            }
+            anyhow::Error::new(other).context(format!("{op} {host}"))
+        }
     }
 }
 
@@ -284,6 +292,13 @@ mod tests {
         assert_eq!(get_bare(&url).unwrap().body, b"ok");
         let asked = server.join().unwrap();
         assert!(["user-agent", "accept"].iter().all(|name| !asked.contains(name)), "{asked}");
+    }
+
+    #[test]
+    fn a_socket_windows_refuses_is_reported_as_blocked() {
+        let url = parse("https://example.com/feed").unwrap();
+        failed("GET", &url, ureq::Error::Io(io::Error::from_raw_os_error(WSAEACCES)));
+        assert_eq!(trouble::heard().unwrap().try_recv().ok(), Some(Trouble::NetworkBlocked));
     }
 
     #[test]

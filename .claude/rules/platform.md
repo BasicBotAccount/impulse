@@ -5,7 +5,7 @@ paths:
 
 # Platform leaves
 
-Small Windows and I/O crates with no dependency on our other crates but `model` (`keyhook`). Each is data in, data out; blocking calls run off the UI thread.
+Small Windows and I/O crates with no dependency on our other crates but `model` (`keyhook`, `fetch`). Each is data in, data out; blocking calls run off the UI thread.
 
 ## keyhook
 - `Matcher` over `Trigger`s: a `model::Chord` (as Wand: the longest active chord wins, a chord bound twice fires both) or a `Key` (exact modifiers of either side and one key, as `RegisterHotKey`). `replace` keeps the keys held.
@@ -37,7 +37,7 @@ Small Windows and I/O crates with no dependency on our other crates but `model` 
 - `Stored<T>`: missing means the defaults, not JSON moves aside, an object carries `VERSION` and one of another version is never written. `get_mut` marks it dirty and `flush` saves; `try_edit` publishes only what saved. The default has no file and never saves.
 
 ## fetch
-- `get(url, etag)`: blocking GET for public CDNs only; the WeMod API goes through `wand`'s bridge. https only (plain http to this machine for a test feed, never after an https hop). Body capped at `MAX_BODY` (64 MiB), left unread on a 304 (GitHub's names an encoding with no body) and on a 4xx or 5xx. Fails on a 30 s stall, never on the whole time. An error names the host, never the URL. `name_as(domain, agent)` sets a domain's User-Agent once.
+- `get(url, etag)`: blocking GET for public CDNs only; the WeMod API goes through `wand`'s bridge. https only (plain http to this machine for a test feed, never after an https hop). Body capped at `MAX_BODY` (64 MiB), left unread on a 304 (GitHub's names an encoding with no body) and on a 4xx or 5xx. Fails on a 30 s stall, never on the whole time. An error names the host, never the URL. A socket Windows refuses (WSAEACCES, 10013: a firewall's or antivirus's block) reports `Trouble::NetworkBlocked`. `name_as(domain, agent)` sets a domain's User-Agent once.
 - `open`, `range` (exactly the asked bytes as a 206, else an error), `get_bare`. Redirects are followed by hand, 5 at most.
 - `guarded` for plugins: https only, every hop passes `allowed(host)`, public addresses only, no proxy, no headers but the user agent; out of scope or past `limit` is an error carrying `Refused`.
 

@@ -8,6 +8,7 @@ mod hosted;
 mod setup_notice;
 mod signed_out;
 mod status;
+mod trouble_notice;
 mod update_notice;
 
 use std::sync::Arc;
@@ -166,6 +167,7 @@ impl Page {
         let updates = cx.new(|cx| Updates::new(settings.clone(), runs.clone(), &paths, cx));
         cx.observe(&updates, |_, _, cx| cx.notify()).detach();
         let update_notice = cx.new(|cx| UpdateNotice::new(updates.clone(), signed_out.clone(), window, cx));
+        trouble_notice::listen(window, cx);
         let update_panel = cx.new(|cx| UpdatePanel::new(updates.clone(), settings.clone(), cx));
         let tabs = Tabs {
             overlay: cx.new(|cx| OverlaySettings::new(layer.clone(), hotkeys.clone(), trainers.clone(), settings.clone(), cx)).into(),

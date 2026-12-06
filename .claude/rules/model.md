@@ -9,6 +9,7 @@ What the UI, a run and the sources share, in no source's terms: data and traits,
 
 ## Surface
 - `Source` (`id`, `texts`, `bundled`, `name`) and its capabilities, each implemented only where the source has it: `Accounts` (`sign_in`, `form`, `log_in`), `Games`, `Trainers`, `Maps`, `AccountMaps`, `Titles`, `Downloads`, `Folders`, `Caches`, `Overlays`, `Setup` (`parts`, `check`, `get`; a get dropped before `Installing` keeps nothing). `Snapshot` and `SignIn` (`Failed` carries the `Failure`) are their answers.
+- `trouble`: a known cause the user fixes on their PC (`Trouble`), `report`ed where it shows, once per run; `heard` gives them to the one listener, the shell's.
 - `SourceId`, `Ref` (`source:id`; only `Ref` splits one), `StoreId` (`<store>:<id>`; the one place that splits one), `Text`, `Locale` (BCP 47), `Failure`.
 - `Game`, `Offer`, `Installation`, `Process`, `Target`, `Rule`, `Rival`, `Chord`: games, installs, the game's process and how a trainer names it.
 - `Trainer`, `Cheat`, `Kind`, `Args`, `Plan`, `Launch`, `Runner`, `Attach`, `Live`, `Session`: a trainer and a run (`prepare`, `attach(Process, build)`, set values, stop). `Attach::before_start` readies an install; dropping its value undoes it without blocking.

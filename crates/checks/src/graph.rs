@@ -18,7 +18,7 @@ const GRAPH: &[(&str, &[&str])] = &[
     ("checks", &["i18n"]),
     ("client", &["agent", "disk", "fetch", "launchers", "model"]),
     ("disk", &[]),
-    ("fetch", &[]),
+    ("fetch", &["model"]),
     ("firewall", &[]),
     ("i18n", &[]),
     ("impulse", &["agent", "client", "journal", "model", "plugins", "remote", "shell", "tray", "updater", "wand"]),

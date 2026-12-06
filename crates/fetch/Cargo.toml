@@ -9,5 +9,6 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+model.workspace = true
 ureq.workspace = true
 url.workspace = true

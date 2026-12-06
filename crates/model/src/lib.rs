@@ -13,6 +13,7 @@ mod source;
 mod store;
 mod text;
 mod trainer;
+pub mod trouble;
 
 pub use chord::{Chord, Held, mouse};
 pub use failure::{Failure, FailureKind};

@@ -50,6 +50,8 @@ failure-place = { $why }：設定の「アプリ」を確認してください
 catalog-failed-tag = [ カタログなし ]
 catalog-failed = ゲームカタログを利用できません
 catalog-failed-body = ダウンロードできませんでした：{ $why }。Impulseは次回起動時に再試行します。
+# trouble-network-blocked-title = Impulse is blocked from the internet
+# trouble-network-blocked = A firewall or antivirus blocks it (Windows error 10013). Allow Impulse.exe there, then restart Impulse.
 library-filter = フィルター
 picker-filter = ゲーム名
 # Optional selector: $count

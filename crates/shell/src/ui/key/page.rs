@@ -5,6 +5,8 @@ use i18n::Key;
 pub const CATALOG_FAILED_TAG: Key = Key("catalog-failed-tag");
 pub const CATALOG_FAILED: Key = Key("catalog-failed");
 pub const CATALOG_FAILED_BODY: Key = Key("catalog-failed-body");
+pub const TROUBLE_NETWORK_BLOCKED_TITLE: Key = Key("trouble-network-blocked-title");
+pub const TROUBLE_NETWORK_BLOCKED: Key = Key("trouble-network-blocked");
 pub const LIBRARY_FILTER: Key = Key("library-filter");
 pub const PICKER_FILTER: Key = Key("picker-filter");
 

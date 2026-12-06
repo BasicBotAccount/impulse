@@ -50,6 +50,8 @@ failure-place = { $why } (Ustawienia → Ogólne)
 catalog-failed-tag = [ Brak katalogu ]
 catalog-failed = Katalog gier niedostępny
 catalog-failed-body = Nie udało się pobrać katalogu: { $why }. Impulse spróbuje ponownie przy następnym uruchomieniu.
+# trouble-network-blocked-title = Impulse is blocked from the internet
+# trouble-network-blocked = A firewall or antivirus blocks it (Windows error 10013). Allow Impulse.exe there, then restart Impulse.
 library-filter = filtruj gry
 picker-filter = nazwa gry
 # Optional selector: $count

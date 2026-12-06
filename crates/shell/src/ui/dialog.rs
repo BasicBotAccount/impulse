@@ -20,8 +20,8 @@ use super::{
     text::{t, tf},
 };
 
-// A question's card.
-const WIDTH: f32 = 420.;
+/// A question's or a short notice's card.
+pub const WIDTH: f32 = 420.;
 
 /// What a dialog's owner keeps of it: `None` until it opened.
 pub trait Kept {

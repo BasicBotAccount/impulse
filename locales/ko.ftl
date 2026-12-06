@@ -50,6 +50,8 @@ failure-place = { $why }: 설정 > 앱을 확인하세요
 catalog-failed-tag = [ 카탈로그 없음 ]
 catalog-failed = 게임 카탈로그를 사용할 수 없습니다
 catalog-failed-body = 다운로드하지 못했습니다: { $why }. 다음 실행 시 Impulse가 다시 시도합니다.
+# trouble-network-blocked-title = Impulse is blocked from the internet
+# trouble-network-blocked = A firewall or antivirus blocks it (Windows error 10013). Allow Impulse.exe there, then restart Impulse.
 library-filter = 필터
 picker-filter = 게임 이름
 # Optional selector: $count
