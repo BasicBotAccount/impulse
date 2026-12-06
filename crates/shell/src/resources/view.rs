@@ -11,13 +11,16 @@ use i18n::{Arg, Key};
 use model::{Clear, Ref};
 use tweak_ui::{
     Role, Text, tokens,
-    widgets::{Press, Size, Variant, button, eyebrow, hint, progress, segmented, text as drawn, title},
+    widgets::{Press, Size, Variant, button, button_with_icon, eyebrow, hint, progress, segmented, text as drawn, title},
 };
 
 use super::Resources;
 use crate::{
+    hotkeys::Hotkeys,
     settings::{label, row},
     ui::{
+        assets::Icon,
+        dialog::ask,
         key,
         text::{digits, t, text, tf},
     },
@@ -34,12 +37,14 @@ const UNITS: [Key; 4] = [key::RESOURCES_BYTES, key::RESOURCES_KILOBYTES, key::RE
 
 pub struct ResourcesView {
     resources: Entity<Resources>,
+    hotkeys: Entity<Hotkeys>,
 }
 
 impl ResourcesView {
-    pub fn new(resources: Entity<Resources>, cx: &mut Context<Self>) -> Self {
+    pub fn new(resources: Entity<Resources>, hotkeys: Entity<Hotkeys>, cx: &mut Context<Self>) -> Self {
         cx.observe(&resources, |_, _, cx| cx.notify()).detach();
-        Self { resources }
+        cx.observe(&hotkeys, |_, _, cx| cx.notify()).detach();
+        Self { resources, hotkeys }
     }
 }
 
@@ -53,10 +58,17 @@ impl Render for ResourcesView {
         };
         // One per cache, in the bar and beside its row.
         let color = |index: usize| tk.color.series[index % tk.color.series.len()];
-        let total: u64 = usage.caches.iter().map(|store| store.bytes).sum::<u64>() + usage.progress + usage.hotkeys + usage.logs;
+        let kept = usage.progress + usage.hotkeys + usage.logs;
+        let total: u64 = usage.caches.iter().map(|store| store.bytes).sum::<u64>() + kept;
         let share = |bytes: u64| if total == 0 { 0. } else { bytes as f32 / total as f32 };
-        let bar = progress("resources-bar", t(cx, key::RESOURCES_IN_USE), 0.)
-            .parts(usage.caches.iter().enumerate().map(|(index, store)| (share(store.bytes), color(index))));
+        let bar = progress("resources-bar", t(cx, key::RESOURCES_IN_USE), 0.).parts(
+            usage
+                .caches
+                .iter()
+                .enumerate()
+                .map(|(index, store)| (share(store.bytes), color(index)))
+                .chain([(share(kept), tk.color.text_4)]),
+        );
         let summary = v_flex()
             .gap(tk.u(2.5))
             .pb(tk.u(3.5))
@@ -106,19 +118,39 @@ impl Render for ResourcesView {
             .border_color(tk.color.stroke_1)
             .child(label(t(cx, key::RESOURCES_LIMIT), t(cx, key::RESOURCES_LIMIT_HINT), cx))
             .child(limits);
-        let kept = [
-            (key::RESOURCES_PROGRESS, key::RESOURCES_PROGRESS_HINT, usage.progress),
-            (key::RESOURCES_HOTKEYS, key::RESOURCES_HOTKEYS_HINT, usage.hotkeys),
-            (key::RESOURCES_LOGS, key::RESOURCES_LOGS_HINT, usage.logs),
-        ];
+        let action = |id: &'static str, caption: Key| button(id, t(cx, caption), Variant::Outline, Role::Neutral, Size::Sm, cx);
+        let folder = |id: &'static str, caption: Key| {
+            button_with_icon(id, t(cx, caption), Icon::Folder.path(), Variant::Ghost, Role::Neutral, Size::Sm, cx)
+        };
+        let progress_row = entry(None, t(cx, key::RESOURCES_PROGRESS), t(cx, key::RESOURCES_PROGRESS_HINT), sized(cx, usage.progress), cx);
+        let hotkeys_row = entry(None, t(cx, key::RESOURCES_HOTKEYS), t(cx, key::RESOURCES_HOTKEYS_HINT), sized(cx, usage.hotkeys), cx)
+            .when(self.hotkeys.read(cx).customized(), |row| {
+                row.child(
+                    action("hotkeys-reset", key::RESOURCES_RESET).on_press(cx.listener(|view, _, window, cx| view.ask_reset(window, cx))),
+                )
+            });
+        let logs_row = entry(None, t(cx, key::RESOURCES_LOGS), t(cx, key::RESOURCES_LOGS_HINT), sized(cx, usage.logs), cx)
+            .child(folder("logs-folder", key::LOG_FOLDER).on_press(|_, _, cx| {
+                if let Some(dir) = journal::dir() {
+                    cx.open_with_system(dir);
+                }
+            }))
+            .when(usage.logs > 0, |row| {
+                row.child(action("logs-clear", key::LOG_CLEAR).on_press(cx.listener(|view, _, _, cx| view.clear_logs(cx))))
+            });
+        let data = resources.data_dir().to_path_buf();
+        let data_row = row(t(cx, key::RESOURCES_DATA_FOLDER), data.display().to_string(), cx)
+            .border_b_0()
+            .child(folder("data-open", key::RESOURCES_OPEN).on_press(move |_, _, cx| cx.open_with_system(&data)));
         body.child(summary)
             .children(caches)
             .child(clear_all)
             .child(limit)
             .child(eyebrow(t(cx, key::RESOURCES_KEPT), cx).pt(tk.u(4.5)).pb(tk.u(1.)))
-            .children(kept.into_iter().enumerate().map(|(at, (name, hint, bytes))| {
-                entry(None, t(cx, name), t(cx, hint), sized(cx, bytes), cx).when(at + 1 == kept.len(), |row| row.border_b_0())
-            }))
+            .child(progress_row)
+            .child(hotkeys_row)
+            .child(logs_row)
+            .child(data_row)
             .into_any_element()
     }
 }
@@ -130,6 +162,25 @@ impl ResourcesView {
 
     fn set_limit(&mut self, limit: Option<u64>, cx: &mut Context<Self>) {
         self.resources.update(cx, |resources, cx| resources.set_limit(limit, cx));
+    }
+
+    fn clear_logs(&mut self, cx: &mut Context<Self>) {
+        self.resources.update(cx, |resources, cx| resources.clear_logs(cx));
+    }
+
+    fn ask_reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (hotkeys, resources) = (self.hotkeys.clone(), self.resources.clone());
+        let words = (key::RESOURCES_RESET_TITLE, key::RESOURCES_RESET_ASK, key::RESOURCES_RESET);
+        ask(
+            words,
+            "",
+            move |window, cx| {
+                hotkeys.update(cx, |hotkeys, cx| hotkeys.reset(window, cx));
+                resources.update(cx, |resources, cx| resources.measure(cx));
+            },
+            window,
+            cx,
+        );
     }
 }
 

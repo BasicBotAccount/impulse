@@ -67,6 +67,10 @@ impl Paths {
         Self(root.into())
     }
 
+    pub fn root(&self) -> &Path {
+        &self.0
+    }
+
     /// Map `map`'s folder of the user's state, under `map_data`.
     pub fn map_files(&self, map: &Ref) -> MapFiles {
         MapFiles(self.map_data().join(name(map.source().as_str())).join(name(map.id())))
@@ -79,7 +83,7 @@ impl Paths {
     }
 }
 
-/// A map's folder: `view.json`, `views.json`, `progress.json`, `presets/<id>.json`, `packs/<id>.json`.
+/// A map's folder: `ident.json`, `view.json`, `views.json`, `progress.json`, `presets/<id>.json`, `packs/<id>.json`.
 pub struct MapFiles(PathBuf);
 
 impl MapFiles {
@@ -98,6 +102,10 @@ impl MapFiles {
 
     pub fn views(&self) -> PathBuf {
         self.0.join("views.json")
+    }
+
+    pub fn ident(&self) -> PathBuf {
+        self.0.join("ident.json")
     }
 
     pub fn progress(&self) -> PathBuf {

@@ -135,6 +135,14 @@ pub fn closing() {
     log::info!("closing");
 }
 
+/// Empties the log files. The writer's lock is held, so no line lands in the middle.
+pub fn clear() -> io::Result<()> {
+    let Some(journal) = JOURNAL.get() else { return Ok(()) };
+    let mut state = journal.lock();
+    // No writer when the file could not be opened or a write failed: the files still go.
+    state.file.as_mut().map_or_else(|| file::clear(&journal.dir), file::Sink::clear)
+}
+
 pub fn dir() -> Option<&'static Path> {
     JOURNAL.get().map(|journal| journal.dir.as_path())
 }

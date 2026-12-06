@@ -7,7 +7,7 @@ use crate::{
     sources::{Sources, SourcesChanged},
     ui::{key, text::app_text},
 };
-use std::{sync::Arc, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 
 use blocking::unblock;
 use gpui_kit::{Context, Entity, EventEmitter, Task};
@@ -99,6 +99,21 @@ impl Resources {
 
     pub fn limit(&self) -> Option<u64> {
         self.kept.limit
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        self.paths.root()
+    }
+
+    /// Empties the log files, then reads the sizes again.
+    pub fn clear_logs(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |view, cx| {
+            if let Err(e) = unblock(journal::clear).await {
+                log::warn!("the log files were not cleared: {e}");
+            }
+            view.update(cx, |view, cx| view.measure(cx)).ok();
+        })
+        .detach();
     }
 
     /// Empties the stores `ids` name, then reads the sizes again: the app's media here, the rest through their source.

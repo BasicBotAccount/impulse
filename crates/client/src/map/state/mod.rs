@@ -3,6 +3,7 @@
 //! pins), whose records carry ids and change stamps and a delete leaves a tombstone, so two copies can merge record by record.
 
 mod changes;
+mod ident;
 mod import;
 mod layers;
 mod legacy;
@@ -19,11 +20,11 @@ use std::rc::Rc;
 use model::{Frame, Map, Pin, Point, Ref};
 use serde::{Deserialize, Serialize};
 
-use self::legacy::Parts;
 use self::records::{Flags, delete, flip, is_on, stamp, touch};
 use self::views::Views;
 pub use self::{
     changes::{Added, Changes},
+    ident::known,
     import::Imported,
     layers::{Category, Face, Group, GroupDiff, Hide, Layers},
     own::{IconRef, Link, OwnCategory, OwnGroup, OwnIcon},
@@ -32,6 +33,7 @@ pub use self::{
     view::{Builtin, Filters, Look, View},
     views::{CurrentView, SavedView},
 };
+use self::{ident::Ident, legacy::Parts};
 use crate::storage::{self, Paths, Stored};
 
 /// Colors of the user's own pins, new ones taking the next.
@@ -51,6 +53,7 @@ pub struct Saved {
     views: Stored<Views>,
     progress: Stored<Progress>,
     mine: Stored<Preset>,
+    ident: Stored<Ident>,
     /// By id; changed only by a whole pack.
     packs: Vec<Rc<Pack>>,
     /// ORIGINAL while comparing: no pack on; in memory only.
@@ -205,13 +208,18 @@ impl Saved {
                 return Self::memory(parts);
             }
         }
+        let mut ident = Ident::load(files.ident(), id);
+        // A folder of an older build is named now, not at the next change.
+        if files.dir().is_dir() {
+            ident.flush();
+        }
         let first = !files.view().exists();
         let mut view = Stored::<View>::load(files.view());
         if first {
             *view.get_mut() = View::first(map);
         }
         let (views, progress, mine) = (Stored::load(files.views()), Stored::load(files.progress()), Stored::load(files.preset(MINE)));
-        Self { view, views, progress, mine, packs: packs::load(&files, id), original: false }
+        Self { view, views, progress, mine, ident, packs: packs::load(&files, id), original: false }
     }
 
     fn memory(Parts { view, progress, mine }: Parts) -> Self {
@@ -229,6 +237,7 @@ impl Saved {
         self.view.flush();
         self.progress.flush();
         self.mine.flush();
+        self.ident.flush();
     }
 
     pub fn view(&self) -> &View {

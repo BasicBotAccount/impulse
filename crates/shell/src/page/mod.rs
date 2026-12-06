@@ -173,7 +173,7 @@ impl Page {
             overlay: cx.new(|cx| OverlaySettings::new(layer.clone(), hotkeys.clone(), trainers.clone(), settings.clone(), cx)).into(),
             hotkeys: cx.new(|cx| HotkeySettings::new(hotkeys.clone(), cx)).into(),
             sounds: cx.new(|cx| SoundsView::new(settings.clone(), cues.clone(), cx)).into(),
-            resources: cx.new(|cx| ResourcesView::new(resources.clone(), cx)).into(),
+            resources: cx.new(|cx| ResourcesView::new(resources.clone(), hotkeys.clone(), cx)).into(),
             plugins: cx.new(|cx| PluginsView::new(plugins.clone(), window, cx)).into(),
             about: cx.new(|_| AboutView::new(update_panel.into())).into(),
         };

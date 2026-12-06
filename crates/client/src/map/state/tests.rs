@@ -414,3 +414,23 @@ fn an_import_adds_found_and_the_accounts_pins_once_and_never_unmarks() {
     assert_eq!(saved.pins().map(|pin| pin.name.as_str()).collect::<Vec<_>>(), ["flat"]);
     assert_eq!(saved.import(&map, &account), Imported::default());
 }
+
+#[test]
+fn a_maps_folder_names_its_map_and_a_folder_from_before_is_named_at_load() {
+    let (dir, paths) = data("ident");
+    let (first, second) = (id("a-long-id-".repeat(30).as_str()), id("b"));
+    let mut saved = Saved::load(&paths, &first, &map());
+    saved.toggle_found("p");
+    saved.flush();
+    assert_eq!(known(&paths), std::slice::from_ref(&first), "a long id is named whole, not by its hashed folder");
+    // A folder 0.9 made has no identity file.
+    let older = paths.map_files(&second);
+    fs::create_dir_all(older.dir()).unwrap();
+    fs::write(older.progress(), "{}").unwrap();
+    assert_eq!(known(&paths).len(), 1);
+    drop(Saved::load(&paths, &second, &map()));
+    let mut named = known(&paths);
+    named.sort_by_key(ToString::to_string);
+    assert_eq!(named, [first, second]);
+    fs::remove_dir_all(dir).unwrap();
+}

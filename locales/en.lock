@@ -847,6 +847,11 @@ resources-hotkeys 48619323ba10c9e6
 resources-hotkeys-hint e6061121e2530f11
 resources-logs 03fce077a11b096a
 resources-logs-hint 7f5902bf3df81765
+resources-reset 840c804e2e2348a6
+resources-reset-title 13a7aca0fd5e655e
+resources-reset-ask 59aa0a175e012afe
+resources-data-folder b63cc24e9195db1f
+resources-open f3f379ee3cd23f0c
 resources-bytes 7e916727e8826cb8
 resources-kilobytes 07809dff66ab8bee
 resources-megabytes 383abb5d85a841f1
