@@ -207,6 +207,7 @@ fn kind(kind: FailureKind) -> Key {
         FailureKind::Offline => key::FAILURE_OFFLINE,
         FailureKind::NoBrowser => key::FAILURE_NO_BROWSER,
         FailureKind::SignedOut => key::FAILURE_SIGNED_OUT,
+        FailureKind::Full => key::FAILURE_FULL,
         FailureKind::NotFound => key::FAILURE_NOT_FOUND,
         FailureKind::Unsupported => key::FAILURE_UNSUPPORTED,
         FailureKind::SetupNeeded => key::FAILURE_SETUP_NEEDED,

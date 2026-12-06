@@ -25,6 +25,7 @@ tray-quit = 退出
 failure-offline = 没有网络连接
 failure-no-browser = 未安装 Microsoft Edge WebView2 Runtime
 failure-signed-out = 未登录
+# failure-full = no room left
 failure-not-found = 未找到
 failure-unsupported = 暂不支持
 failure-setup-needed = 缺少一项设置：见 设置 · 应用

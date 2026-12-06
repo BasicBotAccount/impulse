@@ -25,6 +25,7 @@ tray-quit = Keluar
 failure-offline = tidak ada koneksi
 failure-no-browser = Microsoft Edge WebView2 Runtime belum terinstal
 failure-signed-out = belum masuk
+# failure-full = no room left
 failure-not-found = tidak ditemukan
 failure-unsupported = belum didukung
 failure-setup-needed = ada pengaturan yang belum diisi: lihat Pengaturan, Aplikasi

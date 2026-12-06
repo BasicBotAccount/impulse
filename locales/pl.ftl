@@ -25,6 +25,7 @@ tray-quit = Zakończ
 failure-offline = brak połączenia
 failure-no-browser = nie zainstalowano Microsoft Edge WebView2 Runtime
 failure-signed-out = wylogowano
+# failure-full = no room left
 failure-not-found = nie znaleziono
 failure-unsupported = na razie brak obsługi
 failure-setup-needed = wymagana konfiguracja (Ustawienia → Ogólne)

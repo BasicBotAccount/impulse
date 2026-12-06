@@ -1,0 +1,29 @@
+//! Where the user's own data is kept beyond this PC, so another PC of theirs can read it: a store of named objects.
+
+use futures::future::BoxFuture;
+
+use crate::Failure;
+
+/// What the store holds under a name. A name is not unique: two writers may each make one, so `handle` tells them apart.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Object {
+    pub handle: String,
+    pub name: String,
+    pub size: u64,
+    /// Changes whenever the bytes do.
+    pub checksum: String,
+}
+
+/// A store of the user's, behind their sign-in. A call fails as `Offline`, `SignedOut` (the sign-in is gone), `Full` or
+/// `Internal`.
+pub trait Cloud: Send + Sync {
+    /// Every object, those of one name included.
+    fn list(&self) -> BoxFuture<'static, Result<Vec<Object>, Failure>>;
+
+    fn get(&self, handle: &str) -> BoxFuture<'static, Result<Vec<u8>, Failure>>;
+
+    /// Writes `bytes` as `name`: over the object `replace` names, else as a new one.
+    fn put(&self, name: &str, bytes: Vec<u8>, replace: Option<&str>) -> BoxFuture<'static, Result<Object, Failure>>;
+
+    fn delete(&self, handle: &str) -> BoxFuture<'static, Result<(), Failure>>;
+}

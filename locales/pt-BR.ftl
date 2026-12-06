@@ -25,6 +25,7 @@ tray-quit = Sair
 failure-offline = sem conexão
 failure-no-browser = o Microsoft Edge WebView2 Runtime não está instalado
 failure-signed-out = sem login
+# failure-full = no room left
 failure-not-found = não encontrado
 failure-unsupported = ainda sem suporte
 failure-setup-needed = falta configurar o app (Configurações > App)

@@ -14,7 +14,7 @@ use crate::storage::{Paths, Stored};
 
 impl Saved {
     /// Map `id`'s marks, records and packs as they are on disk: no map at hand, nothing taken over.
-    fn read(paths: &Paths, id: &Ref) -> Self {
+    pub(super) fn read(paths: &Paths, id: &Ref) -> Self {
         let files = paths.map_files(id);
         Self {
             progress: Stored::load(files.progress()),

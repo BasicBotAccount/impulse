@@ -25,6 +25,7 @@ tray-quit = 종료
 failure-offline = 인터넷에 연결되어 있지 않음
 failure-no-browser = Microsoft Edge WebView2 Runtime이 설치되어 있지 않음
 failure-signed-out = 로그아웃 상태임
+# failure-full = no room left
 failure-not-found = 찾을 수 없음
 failure-unsupported = 아직 지원되지 않음
 failure-setup-needed = 누락된 설정이 있습니다: 설정 > 앱을 확인하세요

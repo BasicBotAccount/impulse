@@ -1,0 +1,279 @@
+//! A map's mergeable state as one document another PC reads and merges: the marks and the user's own records. Not this
+//! device's views, nor how My map was last exported, nor the packs.
+
+use std::fmt;
+
+use anyhow::{Context, Result, ensure};
+use model::Ref;
+use serde::{Deserialize, Serialize};
+
+use super::{
+    Preset, Progress, Saved,
+    packs::unique,
+    records::{Record, merge_flags, merge_records},
+};
+use crate::{map::media, storage::Paths};
+
+/// The format of the document; a newer one is left as it is: never merged, never written over.
+const VERSION: u32 = 1;
+/// A mark's key, an id of the map's source: bounded, as it is read from a file another PC wrote.
+const MAX_KEY: usize = 512;
+/// A stamp is milliseconds since 1970: this is past the year 30000, so a stamp can always be moved past.
+const MAX_STAMP: u64 = 1 << 50;
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Replica {
+    v: u32,
+    /// The map as `Ref` text: the document says which map it is, whatever it is named.
+    map: String,
+    #[serde(default)]
+    progress: Progress,
+    #[serde(default)]
+    mine: Preset,
+}
+
+/// Why a document was not taken.
+#[derive(Debug, PartialEq)]
+pub enum Unread {
+    /// Of a format this build does not know: the app is older than the PC that wrote it.
+    Newer,
+    Damaged(String),
+}
+
+impl fmt::Display for Unread {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Newer => f.write_str("a document of a newer format"),
+            Self::Damaged(why) => write!(f, "a document not read: {why}"),
+        }
+    }
+}
+
+impl Replica {
+    /// A document read from where another PC kept it, checked.
+    pub fn parse(bytes: &[u8]) -> Result<Self, Unread> {
+        #[derive(Deserialize)]
+        struct Head {
+            v: u32,
+        }
+        let damaged = |why: &dyn fmt::Display| Unread::Damaged(why.to_string());
+        let head: Head = serde_json::from_slice(bytes).map_err(|e| damaged(&e))?;
+        if head.v > VERSION {
+            return Err(Unread::Newer);
+        }
+        let mut replica: Self = serde_json::from_slice(bytes).map_err(|e| damaged(&e))?;
+        replica.check().map_err(|e| damaged(&format_args!("{e:#}")))?;
+        replica.mine.sort();
+        Ok(replica)
+    }
+
+    /// The same content, the same bytes: keys and records in order of their ids.
+    pub fn bytes(&self) -> Vec<u8> {
+        serde_json::to_value(self).and_then(|value| serde_json::to_vec(&value)).unwrap_or_default()
+    }
+
+    pub fn map(&self) -> Option<Ref> {
+        Ref::parse(&self.map)
+    }
+
+    fn check(&self) -> Result<()> {
+        ensure!(self.map().is_some(), "a document of no map");
+        let (progress, mine) = (&self.progress, &self.mine);
+        let keys = [&progress.found, &progress.hidden, &progress.mine, &progress.shown].into_iter().flat_map(|flags| flags.keys());
+        ensure!(keys.into_iter().all(|key| (1..=MAX_KEY).contains(&key.len())), "a mark of an odd key");
+        let marks = [&progress.found, &progress.hidden, &progress.mine, &progress.shown];
+        ensure!(marks.iter().all(|flags| flags.values().all(|flag| flag.updated <= MAX_STAMP)), "a mark of an odd stamp");
+        let stamps = mine.categories.iter().map(Record::updated).chain(mine.groups.iter().map(Record::updated));
+        let stamps =
+            stamps.chain(mine.icons.iter().map(Record::updated)).chain(mine.pins.iter().flat_map(|pin| [pin.updated, pin.created]));
+        ensure!(stamps.into_iter().all(|stamp| stamp <= MAX_STAMP), "a record of an odd stamp");
+        unique(mine.categories.iter().map(Record::id))?;
+        unique(mine.groups.iter().map(Record::id))?;
+        unique(mine.icons.iter().map(Record::id))?;
+        unique(mine.pins.iter().map(Record::id))?;
+        ensure!(mine.icons.iter().all(|icon| media::canonical(&icon.media, true)), "an icon of an odd name");
+        for pin in &mine.pins {
+            let placed = [pin.at.0, pin.at.1].into_iter().chain(pin.position.into_iter().flatten()).all(f64::is_finite);
+            ensure!(placed && pin.media.iter().all(|name| media::canonical(name, false)), "a pin out of place or of odd files");
+        }
+        Ok(())
+    }
+}
+
+/// Merges the documents other PCs wrote into map `id`'s files, a map no board holds, and gives what this PC then holds.
+/// Nothing is written when nothing is new. Blocking.
+pub fn merge_files(paths: &Paths, id: &Ref, replicas: &[Replica]) -> Result<Replica> {
+    let mut saved = Saved::open(paths, id).context("the map's older state is not taken over")?;
+    ensure!(saved.progress.saves() && saved.mine.saves(), "the map's state is of another version");
+    let mut changed = false;
+    for replica in replicas {
+        changed |= saved.merge(replica);
+    }
+    if changed {
+        saved.commit()?;
+    }
+    Ok(saved.replica(id))
+}
+
+impl Preset {
+    /// Its records in order of their ids: they are a set, and the same set has the same bytes.
+    fn sort(&mut self) {
+        self.categories.sort_by(|a, b| a.id().cmp(b.id()));
+        self.groups.sort_by(|a, b| a.id().cmp(b.id()));
+        self.icons.sort_by(|a, b| a.id().cmp(b.id()));
+        self.pins.sort_by(|a, b| a.id().cmp(b.id()));
+    }
+}
+
+impl Saved {
+    /// This PC's state of map `id` as the document another PC reads.
+    pub fn replica(&self, id: &Ref) -> Replica {
+        let mut mine = (*self.mine).clone();
+        mine.pack = None;
+        mine.sort();
+        Replica { v: VERSION, map: id.to_string(), progress: (*self.progress).clone(), mine }
+    }
+
+    /// Takes in what `replica` has newer or lacks; nothing here is removed. Whether anything changed.
+    pub fn merge(&mut self, replica: &Replica) -> bool {
+        let (mut progress, mut mine) = ((*self.progress).clone(), (*self.mine).clone());
+        let theirs = &replica.progress;
+        let mut marks = false;
+        for (ours, theirs) in [
+            (&mut progress.found, &theirs.found),
+            (&mut progress.hidden, &theirs.hidden),
+            (&mut progress.mine, &theirs.mine),
+            (&mut progress.shown, &theirs.shown),
+        ] {
+            marks |= merge_flags(ours, theirs);
+        }
+        let theirs = &replica.mine;
+        let mut records = merge_records(&mut mine.categories, &theirs.categories);
+        records |= merge_records(&mut mine.groups, &theirs.groups);
+        records |= merge_records(&mut mine.icons, &theirs.icons);
+        records |= merge_records(&mut mine.pins, &theirs.pins);
+        if marks {
+            *self.progress.get_mut() = progress;
+        }
+        if records {
+            *self.mine.get_mut() = mine;
+        }
+        marks || records
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{thread::sleep, time::Duration};
+
+    use model::Point;
+
+    use super::*;
+    use crate::{
+        map::state::{
+            PinEdit,
+            tests::{id, map},
+        },
+        storage::Paths,
+    };
+
+    fn device(name: &str) -> (std::path::PathBuf, Paths) {
+        let dir = std::env::temp_dir().join(format!("impulse-replica-{name}-{}", std::process::id()));
+        (dir.clone(), Paths::new(dir))
+    }
+
+    fn names(saved: &Saved) -> Vec<String> {
+        let mut names: Vec<_> = saved.my_pins().map(|pin| pin.name.clone()).collect();
+        names.sort();
+        names
+    }
+
+    /// Both ways, each from what the other had before.
+    fn exchange(a: &mut Saved, b: &mut Saved, map: &Ref) {
+        let (from_a, from_b) = (a.replica(map), b.replica(map));
+        a.merge(&from_b);
+        b.merge(&from_a);
+        assert_eq!(a.replica(map).bytes(), b.replica(map).bytes(), "the two end alike");
+    }
+
+    #[test]
+    fn two_devices_that_exchange_documents_end_alike_and_the_later_change_wins() {
+        let ((a_dir, a_paths), (b_dir, b_paths), m) = (device("a"), device("b"), id("m"));
+        let (mut a, mut b) = (Saved::load(&a_paths, &m, &map()), Saved::load(&b_paths, &m, &map()));
+        a.toggle_found("p");
+        let spring = a.add_pin(Point { x: 0.1, y: 0.2 }, None, "Spring".to_owned(), None);
+        b.toggle_found("q");
+        b.add_pin(Point { x: 0.3, y: 0.4 }, None, "Camp".to_owned(), None);
+        exchange(&mut a, &mut b, &m);
+        assert!(a.found("p") && a.found("q") && b.found("p") && b.found("q"));
+        assert_eq!(names(&a), ["Camp", "Spring"]);
+        assert!(!a.merge(&b.replica(&m)), "a second time brings nothing");
+
+        // One deletes a pin, the other renames it afterwards: the later change is the one that stays.
+        a.delete_pin(&spring);
+        sleep(Duration::from_millis(3));
+        b.edit_pin(&spring, PinEdit::Name("Spring 2".to_owned()));
+        exchange(&mut a, &mut b, &m);
+        assert_eq!(names(&a), ["Camp", "Spring 2"]);
+        sleep(Duration::from_millis(3));
+        a.delete_pin(&spring);
+        exchange(&mut a, &mut b, &m);
+        assert_eq!(names(&b), ["Camp"], "a delete is carried over");
+        // Nothing was flushed, so no folder was made.
+        assert!(!a_dir.exists() && !b_dir.exists());
+    }
+
+    fn pin_doc(name: &str, deleted: bool) -> Replica {
+        let json = format!(
+            r#"{{"v":1,"map":"s:m","progress":{{"found":{{"x":{{"on":{deleted},"updated":5}}}}}},"mine":{{"pins":[{{"id":"x","at":[0.5,0.5],"name":"{name}","color":0,"updated":5,"deleted":{deleted}}}]}}}}"#
+        );
+        Replica::parse(json.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn a_tie_is_settled_the_same_way_whichever_document_comes_first() {
+        let m = id("m");
+        let take = |first: &Replica, second: &Replica| {
+            let mut saved = Saved::default();
+            saved.merge(first);
+            saved.merge(second);
+            saved.replica(&m).bytes()
+        };
+        // The same stamp: a delete beats an edit, a mark that is on beats one that is off, else the larger text.
+        let (live, gone, other) = (pin_doc("a", false), pin_doc("a", true), pin_doc("b", false));
+        assert_eq!(take(&live, &gone), take(&gone, &live));
+        assert_eq!(take(&live, &other), take(&other, &live));
+        let mut saved = Saved::default();
+        saved.merge(&live);
+        saved.merge(&gone);
+        assert!(saved.found("x") && saved.my_pins().next().is_none());
+    }
+
+    #[test]
+    fn a_document_has_the_same_bytes_whatever_order_its_marks_came_in() {
+        let (a, b) = (
+            r#"{"a":{"on":true,"updated":1},"b":{"on":true,"updated":2}}"#,
+            r#"{"b":{"on":true,"updated":2},"a":{"on":true,"updated":1}}"#,
+        );
+        let doc = |found: &str| Replica::parse(format!(r#"{{"v":1,"map":"s:m","progress":{{"found":{found}}}}}"#).as_bytes()).unwrap();
+        assert_eq!(doc(a).bytes(), doc(b).bytes());
+    }
+
+    #[test]
+    fn a_document_of_a_newer_format_or_a_wrong_one_is_not_taken() {
+        let parse = |text: &str| Replica::parse(text.as_bytes()).err();
+        let pin = |extra: &str| format!(r#"{{"v":1,"map":"s:m","mine":{{"pins":[{{"id":"x","at":[0.5,0.5],"color":0{extra}}}]}}}}"#);
+        assert_eq!(parse(r#"{"v":2,"map":"s:m","something":"new"}"#), Some(Unread::Newer));
+        assert!(matches!(parse(r#"{"v":1,"map":"not a ref"}"#), Some(Unread::Damaged(_))));
+        assert!(matches!(
+            parse(r#"{"v":1,"map":"s:m","mine":{"pins":[{"id":"x","at":[0,0],"color":0},{"id":"x","at":[0,0],"color":0}]}}"#),
+            Some(Unread::Damaged(_))
+        ));
+        assert!(matches!(parse(&pin(r#","media":["../x.png"]"#)), Some(Unread::Damaged(_))));
+        assert!(matches!(parse("{"), Some(Unread::Damaged(_))));
+        // A stamp no clock reaches could never be moved past.
+        let far = r#"{"v":1,"map":"s:m","progress":{"found":{"a":{"on":true,"updated":18446744073709551615}}}}"#;
+        assert!(matches!(parse(far), Some(Unread::Damaged(_))));
+        assert_eq!(parse(&pin("")), None);
+    }
+}

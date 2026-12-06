@@ -1,6 +1,7 @@
 //! What the UI, a run and the sources share, in no source's terms.
 
 mod chord;
+mod cloud;
 mod failure;
 mod game;
 mod ids;
@@ -16,6 +17,7 @@ mod trainer;
 pub mod trouble;
 
 pub use chord::{Chord, Held, mouse};
+pub use cloud::{Cloud, Object};
 pub use failure::{Failure, FailureKind};
 pub use game::{Game, Installation, Locator, Offer, Standalone};
 pub use ids::{Ref, SourceId};

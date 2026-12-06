@@ -11,6 +11,7 @@ mod legacy;
 mod own;
 mod packs;
 mod records;
+mod replica;
 mod restore;
 mod stack;
 mod view;
@@ -31,12 +32,13 @@ pub use self::{
     layers::{Category, Face, Group, GroupDiff, Hide, Layers},
     own::{IconRef, Link, OwnCategory, OwnGroup, OwnIcon},
     packs::{Export, Pack, PackCounts, PackFile, PackFit, PackFound, PackInfo, PackShare},
+    replica::{Replica, Unread, merge_files},
     stack::pack_of,
     view::{Builtin, Filters, Look, View},
     views::{CurrentView, SavedView},
 };
 use self::{ident::Ident, legacy::Parts};
-use crate::storage::{self, Paths, Stored};
+use crate::storage::{self, MapFiles, Paths, Stored};
 
 /// Colors of the user's own pins, new ones taking the next.
 pub const PALETTE: [u32; 6] = [0x10BDDB, 0xF5C542, 0xFF6B6B, 0x7BD88F, 0xB28DFF, 0xF2F5EE];
@@ -192,23 +194,11 @@ impl Saved {
     /// the file older builds kept (blocking, tiny).
     pub fn load(paths: &Paths, id: &Ref, map: &Map) -> Self {
         let files = paths.map_files(id);
-        if !files.dir().is_dir()
-            && let Some(full) = paths.unbounded_map_dir(id).filter(|dir| dir.is_dir())
-            && let Err(e) = std::fs::rename(&full, files.dir())
-        {
-            log::warn!("map state folder not moved to its shorter name: {e}");
-        }
-        if !files.dir().is_dir() {
-            let failed = match legacy::read(&paths.map_state(), id) {
-                Ok(None) => None,
-                Ok(Some(parts)) => legacy::publish(&parts, &files).err().map(|e| (e, parts)),
-                Err(e) => Some((e.into(), Parts { view: View::first(map), ..Parts::default() })),
-            };
-            // Kept in memory only: the older file stays for the next load to try again, nothing written over it.
-            if let Some((e, parts)) = failed {
-                log::warn!("map state not taken over: {e:#}");
-                return Self::memory(parts);
-            }
+        // Kept in memory only: the older file stays for the next load to try again, nothing written over it.
+        if let Err(failed) = take_over(paths, id, &files, || View::first(map)) {
+            let (e, parts) = *failed;
+            log::warn!("map state not taken over: {e:#}");
+            return Self::memory(parts);
         }
         let mut ident = Ident::load(files.ident(), id);
         // A folder of an older build is named now, not at the next change.
@@ -222,6 +212,26 @@ impl Saved {
         }
         let (views, progress, mine) = (Stored::load(files.views()), Stored::load(files.progress()), Stored::load(files.preset(MINE)));
         Self { view, views, progress, mine, ident, packs: packs::load(&files, id), original: false }
+    }
+
+    /// Map `id`'s files for a change made with no map at hand, the state of an older build taken over first: none when
+    /// that cannot be, and the map is left to its next load. Blocking.
+    pub(crate) fn open(paths: &Paths, id: &Ref) -> Option<Self> {
+        let files = paths.map_files(id);
+        if let Err(failed) = take_over(paths, id, &files, View::default) {
+            log::warn!("map state not taken over: {:#}", failed.0);
+            return None;
+        }
+        let mut saved = Self::read(paths, id);
+        saved.ident = Ident::load(files.ident(), id);
+        Some(saved)
+    }
+
+    /// Writes the marks, records and identity, or says why not: what no board holds is changed with this.
+    pub(crate) fn commit(&mut self) -> anyhow::Result<()> {
+        self.progress.try_flush()?;
+        self.mine.try_flush()?;
+        self.ident.try_flush()
     }
 
     fn memory(Parts { view, progress, mine }: Parts) -> Self {
@@ -358,6 +368,27 @@ impl Saved {
 
     fn touch_pin(&mut self, id: &str, change: impl FnOnce(&mut UserPin)) {
         touch(&mut self.mine.get_mut().pins, id, change);
+    }
+}
+
+/// Moves in what an older build kept for map `id`, when this one has no folder for it (blocking, tiny). An error holds
+/// what was read and not moved.
+fn take_over(paths: &Paths, id: &Ref, files: &MapFiles, first: impl FnOnce() -> View) -> Result<(), Box<(anyhow::Error, Parts)>> {
+    if !files.dir().is_dir()
+        && let Some(full) = paths.unbounded_map_dir(id).filter(|dir| dir.is_dir())
+        && let Err(e) = std::fs::rename(&full, files.dir())
+    {
+        // Not made again under the short name: that would hide the folder that is there.
+        let parts = Parts { view: first(), ..Parts::default() };
+        return Err(Box::new((anyhow::Error::new(e).context("map state folder not moved to its shorter name"), parts)));
+    }
+    if files.dir().is_dir() {
+        return Ok(());
+    }
+    match legacy::read(&paths.map_state(), id) {
+        Ok(None) => Ok(()),
+        Ok(Some(parts)) => legacy::publish(&parts, files).map_err(|e| Box::new((e, parts))),
+        Err(e) => Err(Box::new((e.into(), Parts { view: first(), ..Parts::default() }))),
     }
 }
 

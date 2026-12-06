@@ -16,6 +16,7 @@ tray-quit 9bebfb49dea5e29f
 failure-offline 77b4bf8d80cb6a0d
 failure-no-browser 7da1cb5b4ac3099e
 failure-signed-out ffcd7abd52e04c7c
+failure-full 49d3eec10571a1c9
 failure-not-found 2eae1b9efbee991c
 failure-unsupported f04bc6800f354fb9
 failure-setup-needed c2a5125ebb1da91a

@@ -25,6 +25,7 @@ tray-quit = ออก
 failure-offline = ไม่มีการเชื่อมต่อ
 failure-no-browser = ยังไม่ได้ติดตั้ง Microsoft Edge WebView2 Runtime
 failure-signed-out = ออกจากระบบแล้ว
+# failure-full = no room left
 failure-not-found = ไม่พบ
 failure-unsupported = ยังไม่รองรับ
 failure-setup-needed = ขาดการตั้งค่า ดูที่ ตั้งค่า, แอป

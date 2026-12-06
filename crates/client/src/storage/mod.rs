@@ -43,6 +43,7 @@ entries! {
     minimap: "minimap.json",
     player: "player.json",
     resources: "resources.json",
+    sync: "sync.json",
     remote_devices: "remote.json",
     map_links: "map-links.json",
     trainer_links: "trainer-links.json",

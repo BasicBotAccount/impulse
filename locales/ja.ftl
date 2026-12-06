@@ -25,6 +25,7 @@ tray-quit = 終了
 failure-offline = ネットワークに接続されていません
 failure-no-browser = Microsoft Edge WebView2 Runtimeがインストールされていません
 failure-signed-out = ログインしていません
+# failure-full = no room left
 failure-not-found = 見つかりません
 failure-unsupported = まだサポートされていません
 failure-setup-needed = 必要な設定がありません。設定の「アプリ」を確認してください

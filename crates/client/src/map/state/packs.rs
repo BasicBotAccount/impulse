@@ -341,7 +341,7 @@ fn clean<T: Record>(records: &mut Vec<T>) -> Result<()> {
 }
 
 /// Ids within a file: unique, and short words of letters, digits, `-` and `_`.
-fn unique<'a>(ids: impl Iterator<Item = &'a str>) -> Result<()> {
+pub(super) fn unique<'a>(ids: impl Iterator<Item = &'a str>) -> Result<()> {
     let mut seen = HashSet::default();
     for id in ids {
         let word = (1..=64).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
