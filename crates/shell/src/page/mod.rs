@@ -386,12 +386,14 @@ impl Page {
             .into_any_element()
     }
 
-    /// Ctrl+K (the search) and F1 (HELP), seen whatever has the focus (a key nobody binds reaches no element then); not
-    /// over the game, a dialog or a tour.
+    /// Ctrl+K (the search), Ctrl+F (the mods' filter) and F1 (HELP), seen whatever has the focus (a key nobody binds
+    /// reaches no element then); not over the game, a dialog or a tour.
     fn keys(&mut self, event: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
-        let search = keystroke.key == "k" && keystroke.modifiers == Modifiers::control();
-        if !search && (keystroke.key != "f1" || keystroke.modifiers.modified()) {
+        let control = keystroke.modifiers == Modifiers::control();
+        let help = keystroke.key == "f1" && !keystroke.modifiers.modified();
+        let (search, filter) = (control && keystroke.key == "k", control && keystroke.key == "f");
+        if !(search || filter || help) {
             return;
         }
         let covered = Dialogs::of(window, cx).is_some_and(|dialogs| dialogs.any_open(cx))
@@ -399,10 +401,15 @@ impl Page {
             || self.log.read(cx).is_open()
             || self.layer.read(cx).is_over()
             || self.map_modal(cx);
-        match (covered, search) {
-            (true, _) => {}
-            (false, true) => self.picker.update(cx, |picker, cx| picker.find(window, cx)),
-            (false, false) => self.help.update(cx, |help, cx| help.open(window, cx)),
+        if covered {
+            return;
+        }
+        if search {
+            self.picker.update(cx, |picker, cx| picker.find(window, cx));
+        } else if filter {
+            self.cheat_list.update(cx, |list, cx| list.find(window, cx));
+        } else {
+            self.help.update(cx, |help, cx| help.open(window, cx));
         }
     }
 

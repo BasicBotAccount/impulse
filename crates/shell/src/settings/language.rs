@@ -69,8 +69,6 @@ impl SettingsView {
         div()
             .flex()
             .flex_col()
-            .mt(tk.u(3.))
-            .border_t_1()
             .border_b_1()
             .border_color(tk.color.stroke_1)
             .child(row(t(cx, key::LANGUAGE), t(cx, key::LANGUAGE_HINT), cx).border_b_0().pb(tk.u(1.5)).child(dropdown))

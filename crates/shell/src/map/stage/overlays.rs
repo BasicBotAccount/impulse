@@ -3,11 +3,11 @@
 
 use client::map::state::View;
 use gpui_kit::{
-    AnyElement, App, Context, Div, Hsla, IntoElement, Role as Aria, SharedString, Stateful, Toggled, Window,
+    AnyElement, App, Context, Div, Hsla, IntoElement, Role as Aria, SharedString, Stateful, Toggled, Transformation, Window,
     component::{h_flex, v_flex},
     div, img,
     prelude::*,
-    px,
+    px, radians,
 };
 use i18n::{Arg, Key};
 use model::Map;
@@ -16,7 +16,7 @@ use tweak_ui::{
     widgets::{Anchor, Press, Side, WithTip, anchor_if, control as kit_control, icon, pop, radio_group, rule, switch, text, tip},
 };
 
-use super::{Menu, Stage, input::KEY_ZOOM};
+use super::{Menu, Stage, input::KEY_ZOOM, player::player_menu};
 use crate::{
     map::{
         BUTTON, MARGIN,
@@ -112,6 +112,19 @@ impl Stage {
                 .when(board.player.is_none(), |follow| follow.unavailable());
             plate(self.follow, vec![(follow, hint, None)], cx)
         });
+        // While the map is turned: north on it, and back up with a press.
+        let turned = self.camera.map_or(0., |camera| camera.angle());
+        let north = map.filter(|_| turned != 0. || self.turn.is_some()).map(|_| {
+            let name = t(cx, key::MAP_NORTH);
+            let hint = tf(cx, key::MAP_WITH_KEY, &[("name", Arg::Str(&name)), ("key", Arg::Str(&t(cx, key::MAP_NORTH_KEY)))]);
+            let north = turned_control("map-north", name, Icon::Compass, false, Corner::All, turned as f32, cx)
+                // The button goes once north is up: the focus stays in the map, where its keys work.
+                .on_press(cx.listener(|stage, _, window, cx| {
+                    stage.focus.focus(window, cx);
+                    stage.turn_to(0., cx);
+                }));
+            plate(false, vec![(north, hint, None)], cx)
+        });
         let zoom = map.map(|_| {
             let (zoom_in, zoom_out) = (t(cx, key::MAP_ZOOM_IN), t(cx, key::MAP_ZOOM_OUT));
             let zoom_in = (
@@ -162,7 +175,7 @@ impl Stage {
                 .items_end()
                 .gap(tk.u(2.))
                 .children(menu)
-                .child(v_flex().gap(tk.u(2.)).children(follow).children(zoom).child(menus)),
+                .child(v_flex().gap(tk.u(2.)).children(north).children(follow).children(zoom).child(menus)),
         )
     }
 
@@ -235,6 +248,7 @@ fn layers_menu(map: &Map, board: &Board, cx: &Context<Stage>) -> Div {
             menu.child(mini)
         })
         .when(board.here, |menu| menu.child(layer(4, key::MAP_LAYER_RISES, view.look.rises, |view| view.look.rises ^= true)))
+        .when(board.tracks(map), |menu| menu.child(player_menu(cx)))
 }
 
 #[derive(Clone, Copy)]
@@ -246,6 +260,11 @@ enum Corner {
 
 /// A map button without a panel, for a `plate`; `on` lights it in the accent, `corner` rounds its wash to the plate's.
 fn control(id: &'static str, name: SharedString, glyph: Icon, on: bool, corner: Corner, cx: &App) -> Stateful<Div> {
+    turned_control(id, name, glyph, on, corner, 0., cx)
+}
+
+/// A control whose glyph is turned clockwise by `turn` radians.
+fn turned_control(id: &'static str, name: SharedString, glyph: Icon, on: bool, corner: Corner, turn: f32, cx: &App) -> Stateful<Div> {
     let tk = tokens(cx);
     let hover = tk.color.hover;
     let inner = (tk.radius(Radius::Base) - px(1.)).max(px(0.));
@@ -261,7 +280,10 @@ fn control(id: &'static str, name: SharedString, glyph: Icon, on: bool, corner: 
         .cursor_pointer()
         .when(on, |el| el.bg(tk.color.accent.soft))
         .hover(move |style| style.bg(hover))
-        .child(icon(glyph.path(), 15., if on { tk.color.accent.ink } else { tk.color.text_2 }));
+        .child(
+            icon(glyph.path(), 15., if on { tk.color.accent.ink } else { tk.color.text_2 })
+                .with_transformation(Transformation::rotate(radians(turn))),
+        );
     kit_control(face, Aria::Button, name, cx)
 }
 

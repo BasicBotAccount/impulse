@@ -142,7 +142,7 @@ impl SettingsView {
         }
         // What the last look left open or refused is cleared as the next opens: the card drew it through its exit.
         (self.menu, self.refused, self.renaming) = (None, None, None);
-        self.dialog = show(titled(key::SETTINGS, 640., cx.entity(), cx), window, cx);
+        self.dialog = show(titled(key::SETTINGS, 704., cx.entity(), cx), window, cx);
         // An update may have installed a newer version since the last look.
         self.folders.update(cx, |folders, cx| folders.scan(cx));
         self.fields_follow(window, cx);

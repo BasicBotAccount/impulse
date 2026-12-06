@@ -43,6 +43,10 @@ impl KeyCap {
         })
     }
 
+    pub(super) fn slot(&self) -> Option<Slot> {
+        self.slot
+    }
+
     fn bind(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let target = spec(self.slot).0;
         let Some(outcome) = self.hotkeys.update(cx, |hotkeys, cx| hotkeys.capture(target, window, cx)) else { return };
@@ -119,6 +123,10 @@ pub(super) fn spec(slot: Option<Slot>) -> (Target, &'static str, Message) {
         Some(Slot::ZoomOut) => (target("zoom-out"), "zoom-out-hotkey", key::OVERLAY_ZOOM_OUT_HOTKEY),
         Some(Slot::PinHere) => (target("pin-here"), "pin-here-hotkey", key::MAP_PIN_HERE),
         Some(Slot::PinShot) => (target("pin-shot"), "pin-shot-hotkey", key::MAP_PIN_SHOT),
+        Some(Slot::MarkNearby) => (target("mark-nearby"), "mark-nearby-hotkey", key::OVERLAY_MARK_NEARBY_HOTKEY),
+        Some(Slot::ShowNearby) => (target("show-nearby"), "show-nearby-hotkey", key::OVERLAY_SHOW_NEARBY_HOTKEY),
+        Some(Slot::TeleportNearby) => (target("teleport-nearby"), "teleport-nearby-hotkey", key::OVERLAY_TELEPORT_NEARBY_HOTKEY),
+        Some(Slot::TeleportBack) => (target("teleport-back"), "teleport-back-hotkey", key::OVERLAY_TELEPORT_BACK_HOTKEY),
     }
 }
 
@@ -132,7 +140,7 @@ pub fn overlay_hotkey(layer: &Layer) -> SharedString {
     key_text(Some(layer.hotkey()))
 }
 
-fn key_text(key: Option<Key>) -> SharedString {
+pub(super) fn key_text(key: Option<Key>) -> SharedString {
     let vks: Vec<u16> = key.map(|key| key.vks().map(u16::from).collect()).unwrap_or_default();
     Chord::from_vks(&vks).map_or_else(|| "-".into(), |chord| chord.to_string().into())
 }

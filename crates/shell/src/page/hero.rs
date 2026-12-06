@@ -109,7 +109,7 @@ impl Hero {
         let running = self.runs.read(cx).is_live(&game.id);
         let favorite = self.trainers.read(cx).game_profile(&game.id).favorite;
         let id = game.id.clone();
-        let star_label = t(cx, key::PAGE_STAR);
+        let star_label = t(cx, if favorite { key::PAGE_UNSTAR } else { key::PAGE_STAR });
         let star = action_icon(
             "favorite",
             star_label.clone(),

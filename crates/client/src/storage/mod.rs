@@ -41,6 +41,7 @@ entries! {
     docks: "docks.json",
     overlay: "overlay.json",
     minimap: "minimap.json",
+    player: "player.json",
     resources: "resources.json",
     remote_devices: "remote.json",
     map_links: "map-links.json",

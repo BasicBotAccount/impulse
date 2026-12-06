@@ -1,21 +1,16 @@
 //! Painting the map: tiles, regions, labels, pins, the user's own, what the packs change while compared, the player.
 
-use std::{ops::RangeInclusive, rc::Rc, sync::Arc, time::Instant};
+use std::{ops::RangeInclusive, rc::Rc};
 
-use anyhow::Context as _;
-use blocking::unblock;
-use client::{
-    map::{
-        heading::Bearing,
-        state::{Face, Saved},
-    },
-    media::{self, Fetched},
+use client::map::{
+    heading::Bearing,
+    player::Shape,
+    state::{Face, Saved},
 };
 use gpui_kit::{
-    App, BorderStyle, Bounds, ContentMask, Context, Corners, DispatchPhase, Hitbox, Hsla, MouseMoveEvent, MouseUpEvent, PathBuilder,
-    Pixels, RenderImage, TransformationMatrix, Window, point, px, quad, radians, rgb, size,
+    App, BorderStyle, Bounds, ContentMask, Context, DispatchPhase, Hitbox, Hsla, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels,
+    TransformationMatrix, Window, point, px, quad, radians, rgb, size,
 };
-use image::{DynamicImage, Frame, RgbaImage};
 use model::{Map, Point, Tiles};
 
 use super::{
@@ -24,18 +19,14 @@ use super::{
     label::{LabelStyle, text},
     marks::drawn_at,
     pins::{self, GROUP_RADIUS},
-    tiles::{BACKDROP, Key, STAND_INS},
 };
 use crate::{
     Load,
     map::{
-        board::{Changed, Marks},
+        board::{Changed, Marks, Pinned},
         markers::{Look, Marker, SIZE, ink},
     },
-    ui::{
-        art::{self, Router},
-        assets::Icon,
-    },
+    ui::assets::Icon,
 };
 
 const PLAYER: f32 = 34.;
@@ -49,8 +40,6 @@ const REGION_LINE: f32 = 0.7;
 const RING: (f32, f32) = (1.5, 0.7);
 // Place names come at each map's own sizes, kept readable: off the type scale.
 const LABEL_SIZES: (f32, f32) = (11., 18.);
-// A tile, or a map that is one picture, is held whole in memory and in the atlas: at most this many texels across.
-const TILE_SIDE: u32 = 4096;
 
 /// What a frame paints from the board, copied out of it: painting text needs the app, not a borrow of the board.
 struct Shot<'a> {
@@ -79,14 +68,18 @@ impl Stage {
             let Load::Ready(map) = &board.map else { return };
             let player =
                 board.player.zip(map.frame.as_ref()).map(|(position, frame)| Walk { at: frame.to_map(position), bearing: board.bearing });
+            let (selected, mark) = match self.live {
+                Some(_) => self.nearby(map, cx),
+                None => (board.selected, board.mark.clone()),
+            };
             (
                 player,
                 Shot {
                     map: map.clone(),
                     saved: board.saved.clone(),
                     marks: board.marks(map),
-                    selected: board.selected,
-                    mark: board.mark.clone(),
+                    selected,
+                    mark,
                     look: paint_look,
                     changed: board.changed.clone(),
                 },
@@ -115,12 +108,19 @@ impl Stage {
         if let Some((to, close)) = self.brought.take() {
             self.bring(to, close, pyramid);
         }
-        let mini = self.live.as_ref().map(|live| live.read(cx).span(pyramid.max_zoom, self.tile));
+        let (mini, heading_up) = self
+            .live
+            .as_ref()
+            .map(|live| live.read(cx))
+            .map_or((None, None), |live| (Some(live.span(pyramid.max_zoom, self.tile)), Some(live.heading_up())));
         // Within this set's levels: a view kept from another set may lie outside them.
         if let Some(camera) = &mut self.camera {
             camera.span = mini.unwrap_or(camera.span).clamp(*spans.start(), *spans.end());
         }
         self.animate(&spans, player, window);
+        if let Some(heading_up) = heading_up {
+            self.face(heading_up);
+        }
         if let (Some(within), Some(camera)) = (pyramid.bounds, &mut self.camera) {
             camera.keep_in(within, area);
         }
@@ -166,7 +166,7 @@ impl Stage {
                 // An outline is tessellated anew each frame: none for a ring off the view.
                 for (ring, extent) in region.outlines.iter().zip(extents) {
                     let Some((low, high)) = *extent else { continue };
-                    let ((left, top), (right, bottom)) = (camera.to_view(low, area), camera.to_view(high, area));
+                    let ((left, top), (right, bottom)) = camera.view_box(low, high, area);
                     if right < -pad || bottom < -pad || left > area.0 + pad || top > area.1 + pad {
                         continue;
                     }
@@ -244,23 +244,21 @@ impl Stage {
 
             if let Some(Walk { at, bearing }) = self.player {
                 let (center, scale) = (place(camera.to_view(at, area)), window.scale_factor());
-                if let Some(Bearing { angle, fresh }) = bearing {
-                    // About the player, in device pixels; the icon points up.
-                    let turn = TransformationMatrix::unit()
-                        .translate(center.scale(scale))
-                        .rotate(radians(angle as f32))
-                        .translate(center.scale(-scale));
-                    let color = Hsla { a: if fresh { 1. } else { STALE }, ..paint_look.accent };
-                    let _ = window.paint_svg(disc(center, CONE), Icon::Heading.path().into(), None, turn, color, cx);
+                let (marker, color) = paint_look.player;
+                // On the view, the way the player heads; the icons point up.
+                let heading = bearing.map(|Bearing { angle, fresh }| ((angle + camera.angle()) as f32, fresh));
+                let turn = |angle: f32| turned_about(center, scale, angle);
+                if let (Some(length), Some((angle, fresh))) = (marker.cone.length(), heading) {
+                    let color = Hsla { a: if fresh { 1. } else { STALE }, ..color };
+                    let cone = disc(center, CONE * marker.size.scale() * length);
+                    let _ = window.paint_svg(cone, Icon::Heading.path().into(), None, turn(angle), color, cx);
                 }
-                let _ = window.paint_svg(
-                    disc(center, PLAYER),
-                    Icon::Player.path().into(),
-                    None,
-                    TransformationMatrix::unit(),
-                    paint_look.accent,
-                    cx,
-                );
+                let (icon, angle) = match marker.shape {
+                    Shape::Crosshair => (Icon::Player, 0.),
+                    Shape::Arrow => (Icon::PlayerArrow, heading.map_or(0., |(angle, _)| angle)),
+                    Shape::Dot => (Icon::PlayerDot, 0.),
+                };
+                let _ = window.paint_svg(disc(center, PLAYER * marker.size.scale()), icon.path().into(), None, turn(angle), color, cx);
             }
         });
     }
@@ -282,6 +280,21 @@ impl Stage {
         markers
     }
 
+    /// The minimap draws the Nearby toast's pin as a selected one: its index, or the user's pin's id.
+    fn nearby(&mut self, map: &Map, cx: &App) -> (Option<usize>, Option<Rc<str>>) {
+        let Some(live) = &self.live else { return (None, None) };
+        match live.read(cx).accented(cx) {
+            Some(Pinned::Map(id)) => {
+                if self.shown.nearby.as_ref().is_none_or(|(held, _)| held != id) {
+                    self.shown.nearby = Some((id.clone(), map.pins.iter().position(|pin| *pin.id == **id)));
+                }
+                (self.shown.nearby.as_ref().and_then(|(_, at)| *at), None)
+            }
+            Some(Pinned::Mine(id)) => (None, Some(id.clone())),
+            None => (None, None),
+        }
+    }
+
     fn paint_marker(&mut self, shot: &Shot, index: usize, tip: Pixel, window: &mut Window, cx: &App) {
         let pin = &shot.map.pins[index];
         let (look, found) = (self.look(index, shot.selected), shot.saved.found(&pin.id));
@@ -289,128 +302,19 @@ impl Stage {
         let marker = Marker { fill, look, found, level: pin.level };
         self.paint_grouped(marker, Some(&Face::Map(pin.group)), tip, shot.look.palette, window, cx);
     }
-
-    /// Draws `camera`'s tiles and loads `end`'s, the view it is on its way to.
-    fn paint_tiles(&mut self, pyramid: &Tiles, camera: &Camera, end: &Camera, window: &mut Window, cx: &mut Context<Self>) {
-        let (area, origin) = (self.size(), self.bounds.origin);
-        let level = camera.level(self.tile, &(pyramid.min_zoom..=pyramid.max_zoom));
-        let (columns, rows) = camera.tiles(level, area);
-        let rect = |[left, top, right, bottom]: [f64; 4]| {
-            let corner = |x: f64, y: f64| origin + point(px(x as f32), px(y as f32));
-            Bounds::from_corners(corner(left, top), corner(right, bottom))
-        };
-        for row in rows {
-            for column in columns.clone().filter(|column| pyramid.covers(level, *column, row)) {
-                let place = rect(camera.tile(level, column, row, area));
-                // A stand-in paints only its share of the tile: an ancestor's part scaled up, a descendant whole.
-                self.tiles.draw((level, column, row), |(from, column, row), image| {
-                    let whole = rect(camera.tile(from, column, row, area));
-                    let part = place.intersect(&whole);
-                    // Out to the padded image's edge, so `part` maps onto the real texels.
-                    let texels = image.size(0).width.0.saturating_sub(2).max(1);
-                    let whole = whole.dilate(whole.size.width / texels as f32);
-                    let _ = window.paint_image(part, whole, Corners::default(), image, 0, false);
-                });
-            }
-        }
-        self.load_view(pyramid, end, cx);
-    }
-
-    /// Asks for what `camera` shows: its backdrop first, then its own tiles from the middle out. With every load
-    /// taken it only keeps what is loaded.
-    fn load_view(&mut self, pyramid: &Tiles, camera: &Camera, cx: &mut Context<Self>) {
-        let (area, now, free) = (self.size(), Instant::now(), !self.tiles.busy());
-        let level = camera.level(self.tile, &(pyramid.min_zoom..=pyramid.max_zoom));
-        let backdrop = level.saturating_sub(BACKDROP).max(pyramid.min_zoom);
-        // No higher than the view's own stand-ins reach: a backdrop's ancestor above them would never show.
-        let lowest = level.saturating_sub(STAND_INS).max(pyramid.min_zoom);
-        let mut wanted = std::mem::take(&mut self.wanted);
-        for level in std::iter::once(backdrop).chain((level > backdrop).then_some(level)) {
-            let (columns, rows) = camera.tiles(level, area);
-            let middle = ((columns.start() + columns.end()) / 2, (rows.start() + rows.end()) / 2);
-            for row in rows {
-                for column in columns.clone().filter(|column| pyramid.covers(level, *column, row)) {
-                    if let Some(load) = self.tiles.need((level, column, row), lowest, now)
-                        && free
-                    {
-                        let distance = column.abs_diff(middle.0).pow(2) + row.abs_diff(middle.1).pow(2);
-                        wanted.push((level != backdrop, distance, load));
-                    }
-                }
-            }
-        }
-        wanted.sort_unstable_by_key(|(view, distance, _)| (*view, *distance));
-        for (.., key) in wanted.drain(..) {
-            if self.tiles.claim(key, now) {
-                self.load_tile(pyramid, key, cx);
-            }
-        }
-        self.wanted = wanted;
-    }
-
-    fn load_tile(&self, pyramid: &Tiles, key: Key, cx: &mut Context<Self>) {
-        let (url, cache, epoch) = (pyramid.url(key.0, key.1, key.2), self.tile_dir.clone(), self.epoch);
-        let registry = Router::registry(cx);
-        cx.spawn(async move |stage, cx| {
-            // Bytes that are no tile count as one the server lacks.
-            let fetched = unblock(move || {
-                media::tile(&cache, &url, &registry).and_then(|bytes| match decode(&bytes) {
-                    Ok(image) => Fetched::Ready(image),
-                    Err(e) => {
-                        log::debug!("tile {}: {e:#}", media::safe_url(&url));
-                        Fetched::Absent
-                    }
-                })
-            })
-            .await;
-            stage
-                .update(cx, |stage, cx| {
-                    if stage.epoch == epoch {
-                        stage.tiles.loaded(key, fetched, Instant::now());
-                        cx.notify();
-                    }
-                })
-                .ok();
-        })
-        .detach();
-    }
-}
-
-/// A tile in the atlas's BGRA with its edge texels repeated around it: the atlas has no gaps and filters across an
-/// image's border, which shows as seams. One not square, as a map that is one picture may be, is made square with
-/// clear texels right and below.
-fn decode(bytes: &[u8]) -> anyhow::Result<Arc<RenderImage>> {
-    // Most tiles are lossy RGB: read as decoded, without an RGBA copy first.
-    let ((width, height), texels, depth) = match art::picture(bytes, TILE_SIDE)? {
-        DynamicImage::ImageRgb8(tile) => (tile.dimensions(), tile.into_raw(), 3),
-        tile => {
-            let tile = tile.into_rgba8();
-            (tile.dimensions(), tile.into_raw(), 4)
-        }
-    };
-    let (columns, rows) = (width as usize, height as usize);
-    let side = columns.max(rows);
-    let mut padded = Vec::with_capacity((side + 2) * (side + 2) * 4);
-    for y in (0..side + 2).map(|y| y.saturating_sub(1).min(side - 1)) {
-        for x in (0..side + 2).map(|x| x.saturating_sub(1).min(side - 1)) {
-            if x >= columns || y >= rows {
-                padded.extend_from_slice(&[0; 4]);
-                continue;
-            }
-            let texel = &texels[(y * columns + x) * depth..][..depth];
-            padded.extend_from_slice(&[texel[2], texel[1], texel[0], texel.get(3).copied().unwrap_or(u8::MAX)]);
-        }
-    }
-    let padded = RgbaImage::from_raw(side as u32 + 2, side as u32 + 2, padded).context("tile size")?;
-    Ok(Arc::new(RenderImage::new([Frame::new(padded)])))
 }
 
 /// What the tiles cover, else the pins, whole with room around them; the middle of the plane for a map without either.
 fn home(map: &Map, pyramid: &Tiles, area: Pixel, spans: &RangeInclusive<f64>) -> Camera {
     match pyramid.bounds.map(|[low, high]| (low, high)).or_else(|| extent(map.pins.iter().map(|pin| pin.at))) {
         Some((low, high)) => Camera::fit(low, high, (area.0 * 0.9, area.1 * 0.9), spans),
-        None => Camera { center: Point { x: 0.5, y: 0.5 }, span: spans.start() * 2. },
+        None => Camera::new(Point { x: 0.5, y: 0.5 }, spans.start() * 2., 0.),
     }
+}
+
+/// A clockwise turn by `angle` about `center`, in device pixels, as GPUI takes a sprite's.
+pub(super) fn turned_about(center: gpui_kit::Point<Pixels>, scale: f32, angle: f32) -> TransformationMatrix {
+    TransformationMatrix::unit().translate(center.scale(scale)).rotate(radians(angle)).translate(center.scale(-scale))
 }
 
 fn path(corners: &[gpui_kit::Point<Pixels>], mut builder: PathBuilder) -> Option<gpui_kit::Path> {
@@ -419,41 +323,4 @@ fn path(corners: &[gpui_kit::Point<Pixels>], mut builder: PathBuilder) -> Option
     rest.iter().for_each(|corner| builder.line_to(*corner));
     builder.close();
     builder.build().ok()
-}
-
-#[cfg(test)]
-mod tests {
-    use image::{
-        ExtendedColorType, ImageEncoder,
-        codecs::{jpeg::JpegEncoder, png::PngEncoder, webp::WebPEncoder},
-    };
-
-    #[test]
-    fn a_tile_is_padded_with_its_edges_in_bgra_and_made_square() {
-        // Red, then green: without alpha, and with the green half transparent.
-        for (texels, color, alpha) in [
-            (vec![255, 0, 0, 0, 255, 0], ExtendedColorType::Rgb8, 255),
-            (vec![255, 0, 0, 255, 0, 255, 0, 128], ExtendedColorType::Rgba8, 128),
-        ] {
-            let mut webp = Vec::new();
-            WebPEncoder::new_lossless(&mut webp).encode(&texels, 2, 1, color).unwrap();
-            let tile = super::decode(&webp).unwrap();
-            assert_eq!((tile.size(0).width.0, tile.size(0).height.0), (4, 4));
-            let row = [0, 0, 255, 255, 0, 0, 255, 255, 0, 255, 0, alpha, 0, 255, 0, alpha];
-            assert_eq!(tile.as_bytes(0).unwrap(), [row.repeat(2), [0; 32].to_vec()].concat());
-        }
-    }
-
-    #[test]
-    fn tiles_are_webp_png_or_jpeg_by_their_first_bytes() {
-        let gray = [128u8; 4 * 4 * 3];
-        let (mut png, mut jpeg) = (Vec::new(), Vec::new());
-        PngEncoder::new(&mut png).write_image(&gray, 4, 4, ExtendedColorType::Rgb8).unwrap();
-        JpegEncoder::new(&mut jpeg).write_image(&gray, 4, 4, ExtendedColorType::Rgb8).unwrap();
-        for bytes in [png, jpeg] {
-            assert_eq!(super::decode(&bytes).unwrap().size(0).width.0, 6);
-        }
-        assert!(super::decode(b"GIF89a\x01\x00\x01\x00").is_err());
-        assert!(super::decode(b"<html>403</html>").is_err());
-    }
 }

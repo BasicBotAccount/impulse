@@ -6,11 +6,14 @@ use std::{path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 use anyhow::Result;
 use client::Registry;
 use client::storage::{Paths, Stored};
-use gpui_kit::{App, AsyncApp, Context, Entity, EntityId, Subscription, Task, WeakEntity};
+use gpui_kit::{App, AppContext, AsyncApp, Context, Entity, EntityId, Subscription, Task, WeakEntity};
 use model::{Locale, MapOffer};
 use serde::{Deserialize, Serialize};
 
-use super::board::{Board, BoardEvent, show};
+use super::{
+    board::{Board, BoardEvent, Pinned, show},
+    nearby::Nearby,
+};
 use crate::{
     Load,
     run::{Run, Tracked, Tracker},
@@ -30,13 +33,18 @@ pub struct LiveRun {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(default)]
 struct Kept {
     zoom: f64,
+    /// The minimap turns with the player's heading; else north is up.
+    heading_up: bool,
+    /// The minimap draws the Nearby toast's pin as a selected one.
+    accent_nearby: bool,
 }
 
 impl Default for Kept {
     fn default() -> Self {
-        Self { zoom: ZOOM }
+        Self { zoom: ZOOM, heading_up: false, accent_nearby: true }
     }
 }
 
@@ -44,6 +52,7 @@ pub struct LiveMap {
     registry: Arc<Registry>,
     pub(super) board: Entity<Board>,
     big: Entity<Board>,
+    nearby: Entity<Nearby>,
     pub(super) tile_dir: PathBuf,
     kept: Stored<Kept>,
     offers: Vec<MapOffer>,
@@ -86,10 +95,12 @@ impl LiveMap {
         .detach();
         let kept = Stored::<Kept>::load(paths.minimap());
         let zoom = kept.zoom;
+        let nearby = cx.new(|cx| Nearby::new(board.clone(), cx));
         Self {
             registry,
             board,
             big,
+            nearby,
             tile_dir,
             kept,
             offers: Vec::new(),
@@ -120,6 +131,7 @@ impl LiveMap {
     pub(super) fn set_run(&mut self, run: Option<LiveRun>, cx: &mut Context<Self>) {
         let Some(LiveRun { offers, run }) = run else {
             (self.offers, self.following, self.placed, self._tracked, self._load) = (Vec::new(), None, false, None, Task::ready(()));
+            self.nearby.update(cx, |nearby, cx| nearby.dismiss(cx));
             self.board.update(cx, |board, cx| {
                 board.forget();
                 board.set_run(None, cx);
@@ -133,6 +145,9 @@ impl LiveMap {
         }
         if tracker != self.following {
             self.track(run.tracker.as_ref(), cx);
+            if let Some(tracker) = tracker {
+                self.nearby.update(cx, |nearby, cx| nearby.follow(tracker, cx));
+            }
         }
         self.following = tracker;
         self.board.update(cx, |board, cx| board.set_run(Some(run), cx));
@@ -192,6 +207,38 @@ impl LiveMap {
     /// The camera's span for tiles at most `max_zoom` deep at the kept zoom; `tile` is a tile's side in view pixels.
     pub(super) fn span(&self, max_zoom: u8, tile: f64) -> f64 {
         tile * 2f64.powf(f64::from(max_zoom) - self.zoom)
+    }
+
+    pub fn nearby(&self) -> &Entity<Nearby> {
+        &self.nearby
+    }
+
+    pub(super) fn set_nearby(&self, on: bool, cx: &mut App) {
+        self.nearby.update(cx, |nearby, cx| nearby.set_on(on, cx));
+    }
+
+    pub fn heading_up(&self) -> bool {
+        self.kept.heading_up
+    }
+
+    pub fn set_heading_up(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.kept.edit(|kept| kept.heading_up = on);
+        cx.notify();
+    }
+
+    pub fn accents_nearby(&self) -> bool {
+        self.kept.accent_nearby
+    }
+
+    pub fn set_accents_nearby(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.kept.edit(|kept| kept.accent_nearby = on);
+        cx.notify();
+    }
+
+    /// The Nearby toast's pin, while the minimap marks it.
+    pub(super) fn accented<'a>(&self, cx: &'a App) -> Option<&'a Pinned> {
+        let nearby = self.nearby.read(cx);
+        nearby.toast().filter(|_| self.kept.accent_nearby).map(|toast| &toast.spot.pin)
     }
 
     /// Closer for more `levels`, further for fewer.

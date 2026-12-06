@@ -66,6 +66,7 @@ pub const PAGE_SIGNED_OUT: Key = Key("page-signed-out");
 pub const PAGE_ADMIN: Key = Key("page-admin");
 pub const PAGE_OVERLAY: Key = Key("page-overlay");
 pub const PAGE_STAR: Key = Key("page-star");
+pub const PAGE_UNSTAR: Key = Key("page-unstar");
 pub const PAGE_FOLDER: Key = Key("page-folder");
 pub const PAGE_LAUNCHER: Key = Key("page-launcher");
 pub const PAGE_SOURCE: Key = Key("page-source");

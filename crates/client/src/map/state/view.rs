@@ -24,11 +24,18 @@ pub struct View {
     /// Center and span.
     #[serde(rename = "view")]
     pub camera: Option<(f64, f64, f64)>,
+    /// The map's turn clockwise, in radians.
+    #[serde(skip_serializing_if = "is_upright")]
+    pub angle: f64,
     /// The chosen tile set's id; `None` or one the map no longer has: its first.
     pub tile_set: Option<String>,
     /// The group a pin was last put in: a new one goes there unless a group's list is open.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_group: Option<Link>,
+}
+
+fn is_upright(angle: &f64) -> bool {
+    *angle == 0.
 }
 
 /// What a view picks: groups, regions, found or not, teleportable.

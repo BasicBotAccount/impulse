@@ -2,29 +2,28 @@
 
 use std::{future::Future, time::Duration};
 
+use blocking::unblock;
 use futures::future::{self, Either};
-use gpui_kit::{App, Context, Entity, Task};
+use gpui_kit::{App, Context, Entity};
 use model::{Frame, Ref};
 
-use super::{super::board::Target, Maps};
-
-/// A pin PIN HERE made, on its map.
-pub struct NewPin(Target);
-use crate::{Load, run::Tracker};
+use super::{Maps, MapsEvent};
+use crate::{Load, run::Tracker, ui::art};
 
 // The trainer answers well within it; past it no pin is placed.
 const FIX_WITHIN: Duration = Duration::from_secs(3);
+// The note's copy of the shot, at most this many texels across: 64 px at a large scale.
+const SHOT_NOTE: u32 = 192;
 
 impl Maps {
     /// A pin at the player's next fix on the live game's map, with the picture `shot` takes meanwhile: nothing
-    /// without a map that places the player. The new pin, once it landed.
-    pub fn pin_here<S>(&mut self, shot: impl FnOnce(&mut App) -> S, cx: &mut Context<Self>) -> Task<Option<NewPin>>
+    /// without a map that places the player. Once it landed, `MapsEvent::Pinned`.
+    pub fn pin_here<S>(&mut self, shot: impl FnOnce(&mut App) -> S, cx: &mut Context<Self>)
     where
         S: Future<Output = Option<Vec<u8>>> + 'static,
     {
         let Some((tracker, map, frame)) = self.pin_target(cx) else {
-            log::warn!("PIN HERE: no map of the live game places the player");
-            return Task::ready(None);
+            return log::warn!("PIN HERE: no map of the live game places the player");
         };
         let fix = tracker.update(cx, |tracker, cx| tracker.next_fix(&frame, cx));
         let timeout = cx.background_executor().timer(FIX_WITHIN);
@@ -40,24 +39,36 @@ impl Maps {
             // The shot is awaited whatever comes: its end shows the overlay again.
             let (fix, picture) = futures::join!(fix, shot);
             let Some(fix) = fix else {
-                log::warn!("PIN HERE: the trainer did not tell where the player is");
-                return None;
+                return log::warn!("PIN HERE: the trainer did not tell where the player is");
             };
-            maps.update(cx, |maps, cx| {
+            let bytes = picture.clone();
+            let placed = maps.update(cx, |maps, cx| {
                 // Another run's fix must not land on this map.
-                (maps.live_tracker(cx).as_ref() == Some(&tracker))
+                maps.runs_with(&tracker, cx)
                     .then(|| maps.board.update(cx, |board, cx| board.pin_player(&map, &frame, fix.position, fix.height, picture, cx)))
                     .flatten()
-                    .map(NewPin)
+                    .map(|_| maps.offers.iter().find(|offer| offer.id == map).map(|offer| offer.name.clone()).unwrap_or_default())
+            });
+            let Ok(Some(name)) = placed else { return };
+            let shot = match bytes {
+                Some(bytes) => {
+                    unblock(move || art::small(&bytes, SHOT_NOTE)).await.inspect_err(|e| log::warn!("PIN HERE: shot not shown: {e:#}")).ok()
+                }
+                None => None,
+            };
+            maps.update(cx, |maps, cx| {
+                // Its note is the run's: one ended meanwhile has its notes gone.
+                if maps.runs_with(&tracker, cx) {
+                    cx.emit(MapsEvent::Pinned { map: name.into(), shot });
+                }
             })
-            .ok()
-            .flatten()
+            .ok();
         })
+        .detach();
     }
 
-    /// The card of a pin `pin_here` made, the camera on it, its name to type over: once its map shows.
-    pub fn open_new_pin(&mut self, pin: &NewPin, cx: &mut Context<Self>) {
-        self.board.update(cx, |board, cx| board.open_new_mark(&pin.0, cx));
+    fn runs_with(&self, tracker: &Entity<Tracker>, cx: &App) -> bool {
+        self.live_tracker(cx).as_ref() == Some(tracker)
     }
 
     /// The live run's, while its game is the one whose maps are listed.

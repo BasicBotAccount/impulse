@@ -46,7 +46,7 @@ One entity per slice owns its state and emits events; views read it and send its
 - `Printed` is made on `Opened`, `Installed` and a language change, re-capped on `Rebound`. A typed value is settled by `trainer::settle` on Enter or blur.
 - A hook handler only forwards to a channel: no GPUI call, no lock. `Hotkeys` never names the overlay: `Input::taken` says which chords are someone else's.
 - A capture's outcome goes to its asker. A capture hides its keys from every app and ends on its outcome, a click outside, the window going inactive, another game or the overlay opening. A held chord is never refused silently: `rebind` makes a `Conflict`, the popover answers it and gives the focus back.
-- Ctrl+K and F1 come through `Page`'s keystroke observer, not a binding; not over the game, the map, a dialog or a tour.
+- Ctrl+K, Ctrl+F (the mods' filter) and F1 come through `Page`'s keystroke observer, not a binding; not over the game, the map, a dialog or a tour. Over the game the HUD binds Ctrl+F itself; the MAP dock's own goes first.
 - Every header control calls `occlude()`: GPUI picks the window control area by the first hitbox.
 - What repaints often is its own entity; never `cx.notify()` the page from a per-frame or per-record path. A list's rows are made on input, never in `render`. Nothing on the page loops (`motion::cycle`) while a run lasts; the session's time is `run`'s `Clock`, never a notify of `Runs`.
 - Nothing reaches the account before the disclaimer's consent (`Registry::consent`). The sign-in password lives only in its field, emptied as the dialog closes. Only `http(s)` links open, anywhere.

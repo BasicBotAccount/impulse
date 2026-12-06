@@ -1,14 +1,17 @@
 //! Docks: panels floating over the overlay, each moved by its header (some by their content too) and, if it may be, sized by its
-//! corner, shown and hidden from a toolbar. One layout for all games, kept in `docks.json`.
+//! corner, shown and hidden from a toolbar; a dock may have settings of its own (`tweaks`). One layout for all games, kept in
+//! `docks.json`.
 
 mod frame;
+mod tweaks;
 
 use gpui_kit::{Bounds, Context, MouseButton, MouseMoveEvent, Pixels, Point, Size, point, px, size};
 use serde::{Deserialize, Serialize};
 
 use client::storage::{Paths, Stored};
 use frame::HEADER;
-pub(super) use frame::{bar_button, bar_slot, below_header, frame, input, toggles};
+pub(super) use frame::{Docked, bar_button, bar_slot, below_header, frame, input, tall, toggles};
+pub(super) use tweaks::{Tweaks, WIDTH as TWEAKS_WIDTH, key_row, list, pref, stops_row, switch_row};
 
 use crate::ui::assets::Icon;
 use i18n::Key;
@@ -25,6 +28,10 @@ pub(super) struct Spec {
     pub shown: bool,
     /// Its content moves it too, so its header may leave the screen's top and the content reach the corner.
     pub body_moves: bool,
+    /// As tall as its content, at most its size: the rest of its place is left clear.
+    pub fits: bool,
+    /// Flush with the screen's left or right edge, whichever half it is dropped in.
+    pub edge: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -34,6 +41,9 @@ struct Placed {
     /// x, y, width, height in logical pixels; missing until moved or sized.
     #[serde(default)]
     bounds: Option<[f32; 4]>,
+    /// An `edge` dock on the screen's left edge.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    left: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -42,8 +52,8 @@ struct Grab {
     resize: bool,
     from: Point<Pixels>,
     start: Bounds<Pixels>,
-    /// Where the drag has it: saved on release.
-    now: Option<[f32; 4]>,
+    /// Where the drag has it and whether on the left: saved on release.
+    now: Option<(Bounds<Pixels>, bool)>,
 }
 
 pub(super) struct Docks {
@@ -51,15 +61,42 @@ pub(super) struct Docks {
     /// Back to front; a dock without an entry is as its spec says, behind the placed ones.
     placed: Stored<Vec<Placed>>,
     grab: Option<Grab>,
+    /// The dock whose settings are open; not kept.
+    tweaking: Option<&'static str>,
 }
 
 impl Docks {
     pub fn load(paths: &Paths, specs: &'static [&'static Spec]) -> Self {
-        Self { placed: Stored::load(paths.docks()), specs, grab: None }
+        Self { placed: Stored::load(paths.docks()), specs, grab: None, tweaking: None }
     }
 
     pub fn is_shown(&self, spec: &Spec) -> bool {
         self.find(spec.id).map_or(spec.shown, |placed| placed.shown)
+    }
+
+    /// Whether `spec`'s settings are open: its content may show what they change.
+    pub fn tweaking(&self, spec: &Spec) -> bool {
+        self.tweaking == Some(spec.id)
+    }
+
+    /// Opens `spec`'s settings, the only ones open, or closes them.
+    pub fn set_tweaking(&mut self, spec: &'static Spec, open: bool, cx: &mut Context<Self>) {
+        let now = match open {
+            true => Some(spec.id),
+            false if self.tweaking(spec) => None,
+            false => return,
+        };
+        if self.tweaking != now {
+            self.tweaking = now;
+            cx.notify();
+        }
+    }
+
+    /// Settings open go: the overlay left, or what they are for.
+    pub fn close_tweaks(&mut self, cx: &mut Context<Self>) {
+        if self.tweaking.take().is_some() {
+            cx.notify();
+        }
     }
 
     /// The shown docks, back to front.
@@ -77,6 +114,9 @@ impl Docks {
                 raise(placed, spec.id);
             }
         });
+        if !shown && self.tweaking(spec) {
+            self.tweaking = None;
+        }
         cx.notify();
     }
 
@@ -86,26 +126,31 @@ impl Docks {
         }
     }
 
+    /// An `edge` dock on the screen's left edge, where the drag has it.
+    pub fn on_left(&self, spec: &Spec) -> bool {
+        match self.dragged(spec) {
+            Some((_, left)) => left,
+            None => self.find(spec.id).is_some_and(|placed| placed.left),
+        }
+    }
+
+    /// Its place; a dock that `fits` may draw shorter.
     pub fn bounds(&self, spec: &Spec, screen: Size<Pixels>) -> Bounds<Pixels> {
-        let dragged = self.grab.filter(|grab| grab.spec.id == spec.id).and_then(|grab| grab.now);
-        let kept = dragged
-            .or_else(|| self.find(spec.id).and_then(|placed| placed.bounds))
-            .map(|[x, y, w, h]| Bounds::new(point(px(x), px(y)), size(px(w), px(h))));
+        let kept = self.dragged(spec).map(|(bounds, _)| bounds).or_else(|| {
+            let [x, y, w, h] = self.find(spec.id)?.bounds?;
+            Some(Bounds::new(point(px(x), px(y)), size(px(w), px(h))))
+        });
         let first = (spec.first)(screen);
         let mut bounds = kept.unwrap_or(first);
         if spec.smallest.is_none() {
             bounds.size = first.size;
         }
-        fit(bounds, spec, screen)
+        fit(bounds, spec, screen, self.on_left(spec))
     }
 
-    /// A press over a dock brings it to the front.
-    fn press(&mut self, at: Point<Pixels>, screen: Size<Pixels>, cx: &mut Context<Self>) {
-        let shown = self.shown();
-        let Some(spec) = shown.iter().rev().find(|spec| self.bounds(spec, screen).contains(&at)) else {
-            return;
-        };
-        if shown.last().is_some_and(|top| top.id != spec.id) {
+    /// A press on a dock brings it to the front.
+    fn raise(&mut self, spec: &Spec, cx: &mut Context<Self>) {
+        if self.shown().last().is_some_and(|top| top.id != spec.id) {
             self.placed.edit(|placed| raise(placed, spec.id));
             cx.notify();
         }
@@ -132,18 +177,26 @@ impl Docks {
             }
             false => Bounds::new(start.origin + shift, start.size),
         };
-        let Bounds { origin, size } = fit(bounds, spec, screen);
+        let left = spec.edge && bounds.center().x < screen.width / 2.;
         if let Some(grab) = &mut self.grab {
-            grab.now = Some([origin.x.into(), origin.y.into(), size.width.into(), size.height.into()]);
+            grab.now = Some((fit(bounds, spec, screen, left), left));
         }
         cx.notify();
     }
 
     fn release(&mut self, cx: &mut Context<Self>) {
-        if let Some(Grab { spec, now: Some(now), .. }) = self.grab.take() {
-            self.placed.edit(|placed| entry(placed, spec.id).bounds = Some(now));
+        if let Some(Grab { spec, now: Some((Bounds { origin, size }, left)), .. }) = self.grab.take() {
+            self.placed.edit(|placed| {
+                let placed = entry(placed, spec.id);
+                placed.bounds = Some([origin.x.into(), origin.y.into(), size.width.into(), size.height.into()]);
+                placed.left = left;
+            });
             cx.notify();
         }
+    }
+
+    fn dragged(&self, spec: &Spec) -> Option<(Bounds<Pixels>, bool)> {
+        self.grab.filter(|grab| grab.spec.id == spec.id)?.now
     }
 
     fn find(&self, id: &str) -> Option<&Placed> {
@@ -151,11 +204,17 @@ impl Docks {
     }
 }
 
+impl Placed {
+    fn new(id: &str) -> Self {
+        Self { id: id.to_owned(), shown: true, bounds: None, left: false }
+    }
+}
+
 fn entry<'a>(placed: &'a mut Vec<Placed>, id: &str) -> &'a mut Placed {
     let index = match placed.iter().position(|placed| placed.id == id) {
         Some(index) => index,
         None => {
-            placed.push(Placed { id: id.to_owned(), shown: true, bounds: None });
+            placed.push(Placed::new(id));
             placed.len() - 1
         }
     };
@@ -164,15 +223,20 @@ fn entry<'a>(placed: &'a mut Vec<Placed>, id: &str) -> &'a mut Placed {
 
 fn raise(placed: &mut Vec<Placed>, id: &str) {
     let index = placed.iter().position(|placed| placed.id == id);
-    let raised = index.map(|index| placed.remove(index)).unwrap_or(Placed { id: id.to_owned(), shown: true, bounds: None });
+    let raised = index.map(|index| placed.remove(index)).unwrap_or_else(|| Placed::new(id));
     placed.push(raised);
 }
 
-/// On the screen but for a header it may hide, and no smaller than its smallest or larger than the screen.
-fn fit(bounds: Bounds<Pixels>, spec: &Spec, screen: Size<Pixels>) -> Bounds<Pixels> {
+/// On the screen but for a header it may hide, and no smaller than its smallest or larger than the screen; an `edge`
+/// one flush with the edge `left` says.
+fn fit(bounds: Bounds<Pixels>, spec: &Spec, screen: Size<Pixels>, left: bool) -> Bounds<Pixels> {
     let size = bounds.size.max(&spec.smallest.unwrap_or_default()).min(&screen);
     let top = px(if spec.body_moves { -HEADER } else { 0. });
-    let x = bounds.origin.x.clamp(px(0.), screen.width - size.width);
+    let x = match (spec.edge, left) {
+        (true, true) => px(0.),
+        (true, false) => screen.width - size.width,
+        (false, _) => bounds.origin.x.clamp(px(0.), screen.width - size.width),
+    };
     let y = bounds.origin.y.clamp(top, screen.height - size.height);
     Bounds::new(point(x, y), size)
 }

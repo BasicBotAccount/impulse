@@ -17,10 +17,24 @@ pub(crate) enum Slot {
     ZoomOut,
     PinHere,
     PinShot,
+    MarkNearby,
+    ShowNearby,
+    TeleportNearby,
+    TeleportBack,
 }
 
 impl Slot {
-    pub const ALL: [Slot; 5] = [Slot::Minimap, Slot::ZoomIn, Slot::ZoomOut, Slot::PinHere, Slot::PinShot];
+    pub const ALL: [Slot; 9] = [
+        Slot::Minimap,
+        Slot::ZoomIn,
+        Slot::ZoomOut,
+        Slot::PinHere,
+        Slot::PinShot,
+        Slot::MarkNearby,
+        Slot::ShowNearby,
+        Slot::TeleportNearby,
+        Slot::TeleportBack,
+    ];
 
     pub fn default_key(self) -> Key {
         match self {
@@ -30,6 +44,10 @@ impl Slot {
             Slot::ZoomOut => Key::new(CTRL_SHIFT, 0xBD),
             Slot::PinHere => Key::new(CTRL_SHIFT, b'P'),
             Slot::PinShot => Key::new(CTRL_SHIFT, b'S'),
+            Slot::MarkNearby => Key::new(CTRL_SHIFT, b'F'),
+            Slot::ShowNearby => Key::new(CTRL_SHIFT, b'N'),
+            Slot::TeleportNearby => Key::new(CTRL_SHIFT, b'T'),
+            Slot::TeleportBack => Key::new(CTRL_SHIFT, b'B'),
         }
     }
 }
@@ -48,6 +66,10 @@ struct Saved {
     /// 0.7's PIN HERE took a shot: the key a user gave it stays here.
     #[serde(rename = "pin_here")]
     pin_shot: Option<Vec<u8>>,
+    mark_nearby: Option<Vec<u8>>,
+    show_nearby: Option<Vec<u8>>,
+    teleport_nearby: Option<Vec<u8>>,
+    teleport_back: Option<Vec<u8>>,
 }
 
 impl Saved {
@@ -58,6 +80,10 @@ impl Saved {
             Slot::ZoomOut => &self.zoom_out,
             Slot::PinHere => &self.pin_here,
             Slot::PinShot => &self.pin_shot,
+            Slot::MarkNearby => &self.mark_nearby,
+            Slot::ShowNearby => &self.show_nearby,
+            Slot::TeleportNearby => &self.teleport_nearby,
+            Slot::TeleportBack => &self.teleport_back,
         }
     }
 
@@ -68,6 +94,10 @@ impl Saved {
             Slot::ZoomOut => &mut self.zoom_out,
             Slot::PinHere => &mut self.pin_here,
             Slot::PinShot => &mut self.pin_shot,
+            Slot::MarkNearby => &mut self.mark_nearby,
+            Slot::ShowNearby => &mut self.show_nearby,
+            Slot::TeleportNearby => &mut self.teleport_nearby,
+            Slot::TeleportBack => &mut self.teleport_back,
         }
     }
 

@@ -60,13 +60,6 @@ impl Board {
         Some(target)
     }
 
-    /// A mark PIN HERE made away from the map, once the map shows: while the board holds its map and it lives.
-    pub fn open_new_mark(&mut self, target: &Target, cx: &mut Context<Self>) {
-        if let Some(id) = target.id().filter(|_| self.holds(target)) {
-            self.show_new(id, true, cx);
-        }
-    }
-
     /// A new mark's card, its name to type over; `bring` moves the camera to it.
     fn show_new(&mut self, id: Rc<str>, bring: bool, cx: &mut Context<Self>) {
         self.select_mark(id, bring, cx);

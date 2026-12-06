@@ -3,6 +3,7 @@
 
 mod camera;
 mod compare;
+mod ground;
 mod input;
 mod label;
 mod marker;
@@ -11,6 +12,7 @@ mod motion;
 mod overlays;
 mod paint;
 mod pins;
+mod player;
 mod rise;
 mod spot;
 mod tiles;
@@ -21,9 +23,10 @@ use crate::ui::{
 };
 use std::{ops::RangeInclusive, path::PathBuf, rc::Rc, sync::Arc, time::Instant};
 
+use client::map::player::Marker as PlayerLook;
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, Entity, FocusHandle, Font, FontWeight, HitboxBehavior, Hsla, IntoElement, Pixels, Render,
-    RenderImage, SharedString, Task, Window, canvas, div, prelude::*, px, rgb,
+    AnyElement, App, Bounds, Context, Entity, FocusHandle, Font, FontWeight, HitboxBehavior, Hsla, IntoElement, MouseButton, Pixels,
+    Render, RenderImage, SharedString, Task, Window, canvas, div, prelude::*, px, rgb,
 };
 use model::{Map, Point};
 use rustc_hash::FxHashMap as HashMap;
@@ -38,12 +41,16 @@ use super::{
     live::LiveMap,
     markers::{Images, MarkerPalette},
     more::More,
+    player::PlayerMarker,
 };
 use crate::{Load, ui::Look};
 use camera::{Camera, Glide, Pixel, extent};
 use motion::Walk;
 use pins::Marker;
 use tiles::Tiles;
+
+/// The camera as kept with the map's state: center and span, and the turn.
+pub type Kept = ((f64, f64, f64), f64);
 
 /// What the corner shows beside its buttons.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -54,10 +61,17 @@ enum Menu {
 }
 
 struct Drag {
+    button: MouseButton,
     last: gpui_kit::Point<Pixels>,
     moved: bool,
-    // Alt on one of the user's pins: it moves, not the map.
-    moving: Option<Moving>,
+    grip: Grip,
+}
+
+/// What a press drags: the map, its turn (Ctrl or the middle button) or one of the user's pins (Alt on it).
+enum Grip {
+    Pan,
+    Turn,
+    Pin(Moving),
 }
 
 /// A pin of the user's on its way: its tip keeps its offset from the cursor on the view, under a moving camera too.
@@ -86,6 +100,8 @@ struct Shown {
     hovered_mark: Option<Rc<str>>,
     // Where a right click opened its menu.
     target: Option<Point>,
+    // The minimap's Nearby pin and its index, found once per pin.
+    nearby: Option<(Rc<str>, Option<usize>)>,
 }
 
 impl Shown {
@@ -104,6 +120,8 @@ pub(super) struct PaintLook {
     pub accent: Hsla,
     pub shadow: Hsla,
     pub count_size: Pixels,
+    /// The player's marker and its color.
+    pub player: (PlayerLook, Hsla),
     pub font: Font,
     pub palette: MarkerPalette,
 }
@@ -122,6 +140,8 @@ pub struct Stage {
     // `None` until the map is first painted: the view's size decides it.
     camera: Option<Camera>,
     glide: Option<Glide>,
+    // The angle a key or the compass turns the map to.
+    turn: Option<f64>,
     // A pin brought before the camera was made, and whether close.
     brought: Option<(Point, bool)>,
     // When the last frame that moved something was painted.
@@ -157,6 +177,8 @@ impl Stage {
 
     pub fn mini(live: Entity<LiveMap>, cx: &mut Context<Self>) -> Self {
         cx.observe(&live, |_, _, cx| cx.notify()).detach();
+        let nearby = live.read(cx).nearby().clone();
+        cx.observe(&nearby, |_, _, cx| cx.notify()).detach();
         let (board, tile_dir) = (live.read(cx).board.clone(), live.read(cx).tile_dir.clone());
         Self { tiles: Tiles::small(), follow: true, ..Self::with(board, tile_dir, Some(live), cx) }
     }
@@ -169,7 +191,7 @@ impl Stage {
         .detach();
         cx.subscribe(&board, |stage, board, event: &BoardEvent, cx| match event {
             BoardEvent::Installed { first, retiled } => stage.installed(*first, *retiled, board.read(cx)),
-            BoardEvent::Moved => {
+            BoardEvent::Moved { .. } => {
                 stage.followed(board.read(cx));
                 cx.notify();
             }
@@ -190,6 +212,7 @@ impl Stage {
             BoardEvent::MarkAdded
             | BoardEvent::MarkMoved
             | BoardEvent::Teleported { .. }
+            | BoardEvent::Found(_)
             | BoardEvent::MarkDeleted
             | BoardEvent::Relisted => {}
             BoardEvent::Bring { to, close } => {
@@ -202,6 +225,7 @@ impl Stage {
         .detach();
         // Markers are drawn in the accent.
         cx.observe_global::<Look>(|stage, _| stage.stale.extend(stage.images.clear())).detach();
+        cx.observe_global::<PlayerMarker>(|_, cx| cx.notify()).detach();
         // A minimap made for a map already up missed its `Installed`.
         let shown = match &board.read(cx).map {
             Load::Ready(map) => Shown::of(map),
@@ -217,6 +241,7 @@ impl Stage {
             stale: Vec::new(),
             camera: None,
             glide: None,
+            turn: None,
             brought: None,
             clock: None,
             bounds: Bounds::default(),
@@ -241,9 +266,10 @@ impl Stage {
         self.focus.focus(window, cx);
     }
 
-    /// The camera's center and span, to keep with the map's state.
-    pub fn view(&self) -> Option<(f64, f64, f64)> {
-        self.camera.map(|camera| (camera.center.x, camera.center.y, camera.span))
+    /// The camera's center, span and turn, to keep with the map's state.
+    pub fn view(&self) -> Option<Kept> {
+        // A turn on its way is kept as it ends.
+        self.camera.map(|camera| ((camera.center.x, camera.center.y, camera.span), self.turn.unwrap_or(camera.angle())))
     }
 
     /// Lets go of what only an open map needs.
@@ -316,7 +342,10 @@ impl Stage {
         // A gesture begun on another map ends with it.
         (self.shown, self.glide, self.brought, self.clock, self.drag) = (Shown::of(map), None, None, None, None);
         if first {
-            self.camera = board.saved.view().camera.map(|(x, y, span)| Camera { center: Point { x, y }, span });
+            // The minimap's turn is the player's, never the big map's.
+            let view = board.saved.view();
+            let angle = if self.live.is_some() { 0. } else { view.angle };
+            (self.camera, self.turn) = (view.camera.map(|(x, y, span)| Camera::new(Point { x, y }, span, angle)), None);
         }
     }
 
@@ -411,10 +440,12 @@ impl Render for Stage {
             }
         };
         let palette = MarkerPalette::of(cx);
+        let player = PlayerMarker::get(cx);
         let look = PaintLook {
             accent: tk.color.accent.base,
             shadow: Hsla { a: 0.9, ..if tk.dark { tk.stage.base } else { tk.color.text_1 } },
             count_size: tk.text(tk.character.of_text(Text::Meta).size),
+            player: (player, player.color.map_or(tk.color.accent.base, |color| rgb(color).into())),
             font: Font { weight: FontWeight::BOLD, ..tk.ui_font() },
             palette,
         };

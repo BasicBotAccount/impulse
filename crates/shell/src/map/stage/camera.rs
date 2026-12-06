@@ -17,29 +17,75 @@ pub struct Camera {
     pub center: Point,
     /// Pixels across the whole plane.
     pub span: f64,
+    // The map's turn clockwise on the view about its middle, as its sine and cosine: worked out once, not per point.
+    turn: (f64, f64),
 }
 
 impl Camera {
+    pub fn new(center: Point, span: f64, angle: f64) -> Self {
+        Self { center, span, turn: angle.sin_cos() }
+    }
+
+    /// The map's turn clockwise on the view, in radians.
+    pub fn angle(self) -> f64 {
+        self.turn.0.atan2(self.turn.1)
+    }
+
+    pub fn set_angle(&mut self, angle: f64) {
+        self.turn = angle.sin_cos();
+    }
+
+    /// The same view, not turned: where tiles are laid before the turn.
+    pub fn upright(self) -> Self {
+        Self { turn: (0., 1.), ..self }
+    }
+
     pub fn to_view(self, at: Point, size: Pixel) -> Pixel {
-        ((at.x - self.center.x) * self.span + size.0 / 2., (at.y - self.center.y) * self.span + size.1 / 2.)
+        let (x, y) = self.turned(((at.x - self.center.x) * self.span, (at.y - self.center.y) * self.span), 1.);
+        (x + size.0 / 2., y + size.1 / 2.)
     }
 
     pub fn to_plane(self, pixel: Pixel, size: Pixel) -> Point {
-        Point { x: self.center.x + (pixel.0 - size.0 / 2.) / self.span, y: self.center.y + (pixel.1 - size.1 / 2.) / self.span }
+        let (x, y) = self.turned((pixel.0 - size.0 / 2., pixel.1 - size.1 / 2.), -1.);
+        Point { x: self.center.x + x / self.span, y: self.center.y + y / self.span }
     }
 
     pub fn pan(&mut self, by: Pixel) {
-        self.center = Point { x: (self.center.x - by.0 / self.span).clamp(0., 1.), y: (self.center.y - by.1 / self.span).clamp(0., 1.) };
+        let (x, y) = self.turned(by, -1.);
+        self.center = Point { x: (self.center.x - x / self.span).clamp(0., 1.), y: (self.center.y - y / self.span).clamp(0., 1.) };
+    }
+
+    // `way` 1 turns as the map does, -1 back.
+    fn turned(self, (x, y): Pixel, way: f64) -> Pixel {
+        let (sin, cos) = (self.turn.0 * way, self.turn.1);
+        (x * cos - y * sin, x * sin + y * cos)
+    }
+
+    /// Half the width and height of the plane's box around the turned view.
+    fn reach(self, size: Pixel) -> Pixel {
+        let (sin, cos) = (self.turn.0.abs(), self.turn.1.abs());
+        ((size.0 * cos + size.1 * sin) / 2. / self.span, (size.0 * sin + size.1 * cos) / 2. / self.span)
+    }
+
+    // A turned view's tiles reach a pixel further: their edges are rounded to whole pixels before the turn.
+    fn slack(self) -> f64 {
+        if self.turn.0 == 0. { 0. } else { 1. }
     }
 
     /// Keeps the view inside the box from `low` to `high`; a box smaller than the view sits in its middle.
     pub fn keep_in(&mut self, [low, high]: [Point; 2], size: Pixel) {
         // Not `clamp`: it panics on a box turned inside out.
-        let keep = |at: f64, low: f64, high: f64, side: f64| {
-            let half = side / 2. / self.span;
+        let keep = |at: f64, low: f64, high: f64, half: f64| {
             if high - low <= half * 2. { (low + high) / 2. } else { at.max(low + half).min(high - half) }
         };
-        self.center = Point { x: keep(self.center.x, low.x, high.x, size.0), y: keep(self.center.y, low.y, high.y, size.1) };
+        let (x, y) = self.reach(size);
+        self.center = Point { x: keep(self.center.x, low.x, high.x, x), y: keep(self.center.y, low.y, high.y, y) };
+    }
+
+    /// The view's box around the plane's box from `low` to `high`: its top left and bottom right.
+    pub fn view_box(self, low: Point, high: Point, size: Pixel) -> (Pixel, Pixel) {
+        let corners = [low, Point { x: high.x, y: low.y }, Point { x: low.x, y: high.y }, high].map(|at| self.to_view(at, size));
+        corners.iter().fold((corners[0], corners[0]), |(low, high), &(x, y)| ((low.0.min(x), low.1.min(y)), (high.0.max(x), high.1.max(y))))
     }
 
     /// Pans `at` under `pixel`, as far as the plane's edge lets it.
@@ -51,10 +97,8 @@ impl Camera {
     /// The closest view that shows the box between `low` and `high` whole.
     pub fn fit(low: Point, high: Point, size: Pixel, spans: &RangeInclusive<f64>) -> Self {
         let (width, height) = ((high.x - low.x).max(1e-9), (high.y - low.y).max(1e-9));
-        Self {
-            center: Point { x: (low.x + high.x) / 2., y: (low.y + high.y) / 2. },
-            span: (size.0 / width).min(size.1 / height).clamp(*spans.start(), *spans.end()),
-        }
+        let span = (size.0 / width).min(size.1 / height).clamp(*spans.start(), *spans.end());
+        Self::new(Point { x: (low.x + high.x) / 2., y: (low.y + high.y) / 2. }, span, 0.)
     }
 
     /// The tile level whose tiles are drawn closest to their own size; `tile` is a tile's side in view pixels.
@@ -63,19 +107,34 @@ impl Camera {
         level.clamp(*levels.start() as f64, *levels.end() as f64) as u8
     }
 
+    /// The tiles of the plane's box around the view; a turned view leaves some out of it (`sees`).
     pub fn tiles(&self, level: u8, size: Pixel) -> (RangeInclusive<u32>, RangeInclusive<u32>) {
         let count = (1u32 << level) as f64;
-        let (low, high) = (self.to_plane((0., 0.), size), self.to_plane(size, size));
+        let ((x, y), slack) = (self.reach(size), self.slack() / self.span);
+        let (x, y) = (x + slack, y + slack);
+        let (low, high) = (Point { x: self.center.x - x, y: self.center.y - y }, Point { x: self.center.x + x, y: self.center.y + y });
         let index = |at: f64| (at.clamp(0., 1.) * count).min(count - 1.) as u32;
         // The far edge is not in the view: a tile that only touches it shows nothing.
         let last = |at: f64| ((at.clamp(0., 1.) * count).ceil() as u32).clamp(1, count as u32) - 1;
         (index(low.x)..=last(high.x), index(low.y)..=last(high.y))
     }
 
-    /// A tile's left, top, right and bottom in the view, on whole pixels so neighbours meet.
+    /// Whether a tile may show in the turned view: its circle meets the view.
+    pub fn sees(&self, level: u8, column: u32, row: u32, size: Pixel) -> bool {
+        if self.turn.0 == 0. {
+            return true;
+        }
+        let side = 1. / (1u32 << level) as f64;
+        let (x, y) = self.to_view(Point { x: (column as f64 + 0.5) * side, y: (row as f64 + 0.5) * side }, size);
+        let radius = side * self.span * std::f64::consts::FRAC_1_SQRT_2 + self.slack();
+        x > -radius && y > -radius && x < size.0 + radius && y < size.1 + radius
+    }
+
+    /// A tile's left, top, right and bottom in the view before its turn, on whole pixels so neighbours meet.
     pub fn tile(&self, level: u8, column: u32, row: u32, size: Pixel) -> [f64; 4] {
         let count = (1u32 << level) as f64;
-        let corner = |column: u32, row: u32| self.to_view(Point { x: column as f64 / count, y: row as f64 / count }, size);
+        let upright = self.upright();
+        let corner = |column: u32, row: u32| upright.to_view(Point { x: column as f64 / count, y: row as f64 / count }, size);
         let ((left, top), (right, bottom)) = (corner(column, row), corner(column + 1, row + 1));
         [left.round(), top.round(), right.round(), bottom.round()]
     }
@@ -165,7 +224,7 @@ mod tests {
     const SPANS: RangeInclusive<f64> = 256.0..=65536.0;
 
     fn camera() -> Camera {
-        Camera { center: Point { x: 0.5, y: 0.5 }, span: 1024. }
+        Camera::new(Point { x: 0.5, y: 0.5 }, 1024., 0.)
     }
 
     #[test]
@@ -214,7 +273,7 @@ mod tests {
 
     #[test]
     fn a_brought_point_crosses_the_view_once() {
-        let mut camera = Camera { center: Point { x: 0.45, y: 0.5 }, span: 1024. };
+        let mut camera = Camera::new(Point { x: 0.45, y: 0.5 }, 1024., 0.);
         let to = Point { x: 0.65, y: 0.5 };
         let mut glide = Glide::bring(to, 400., (0., 0.), 32768.);
         let mut x = camera.to_view(to, SIZE).0;
@@ -248,11 +307,11 @@ mod tests {
     fn the_view_stays_inside_the_bounds() {
         let bounds = [Point { x: 0.25, y: 0.25 }, Point { x: 0.75, y: 0.75 }];
         // Wider than the view: an edge stops at the view's edge.
-        let mut camera = Camera { center: Point { x: 0., y: 0.5 }, span: 4096. };
+        let mut camera = Camera::new(Point { x: 0., y: 0.5 }, 4096., 0.);
         camera.keep_in(bounds, SIZE);
         assert_eq!(camera.center, Point { x: 0.25 + 400. / 4096., y: 0.5 });
         // Smaller than the view: in its middle.
-        let mut camera = Camera { center: Point { x: 0., y: 1. }, span: 1000. };
+        let mut camera = Camera::new(Point { x: 0., y: 1. }, 1000., 0.);
         camera.keep_in(bounds, SIZE);
         assert_eq!(camera.center, Point { x: 0.5, y: 0.5 });
     }
@@ -265,9 +324,42 @@ mod tests {
         assert_eq!(camera.tiles(2, SIZE), (0..=3, 0..=3));
         assert_eq!(camera.tiles(0, SIZE), (0..=0, 0..=0));
         assert_eq!(camera.tile(2, 1, 1, SIZE), [144., 44., 400., 300.]);
-        let corner = Camera { center: Point { x: 0., y: 1. }, span: 4096. };
+        let corner = Camera::new(Point { x: 0., y: 1. }, 4096., 0.);
         assert_eq!(corner.tiles(4, SIZE), (0..=1, 14..=15));
-        let edges = Camera { center: Point { x: 0.375, y: 0.375 }, span: 4096. };
+        let edges = Camera::new(Point { x: 0.375, y: 0.375 }, 4096., 0.);
         assert_eq!(edges.tiles(2, (1024., 1024.)), (1..=1, 1..=1), "tiles that only touch the far edge are out");
+    }
+
+    fn near(a: Pixel, b: Pixel) -> bool {
+        (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6
+    }
+
+    #[test]
+    fn a_turned_view_turns_about_its_middle_and_back() {
+        let quarter = Camera::new(Point { x: 0.5, y: 0.5 }, 1024., std::f64::consts::FRAC_PI_2);
+        // East of the middle comes below it on a map turned a quarter clockwise.
+        assert!(near(quarter.to_view(Point { x: 0.5 + 100. / 1024., y: 0.5 }, SIZE), (400., 400.)));
+        let at = quarter.to_plane((100., 50.), SIZE);
+        assert!(near(quarter.to_view(at, SIZE), (100., 50.)));
+        assert!((quarter.angle() - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+        // A pan moves the map under the cursor, whatever its turn.
+        let (mut panned, held) = (quarter, quarter.to_plane((300., 200.), SIZE));
+        panned.pan((40., -25.));
+        assert!(near(panned.to_view(held, SIZE), (340., 175.)));
+    }
+
+    #[test]
+    fn a_turned_view_keeps_its_box_inside_the_bounds_and_skips_tiles_out_of_it() {
+        let bounds = [Point { x: 0., y: 0. }, Point { x: 1., y: 1. }];
+        // 800 x 600 turned a quarter is 600 x 800 on the plane.
+        let mut camera = Camera::new(Point { x: 0., y: 0. }, 4096., std::f64::consts::FRAC_PI_2);
+        camera.keep_in(bounds, SIZE);
+        assert!((camera.center.x - 300. / 4096.).abs() < 1e-9 && (camera.center.y - 400. / 4096.).abs() < 1e-9);
+        let eighth = Camera::new(Point { x: 0.5, y: 0.5 }, 4096., std::f64::consts::FRAC_PI_4);
+        let (columns, rows) = eighth.tiles(4, SIZE);
+        let all = columns.clone().count() * rows.clone().count();
+        let seen = rows.flat_map(|row| columns.clone().map(move |column| (column, row))).filter(|&(c, r)| eighth.sees(4, c, r, SIZE));
+        assert!(seen.count() < all, "the box's corners lie outside the turned view");
+        assert!(eighth.sees(4, 8, 8, SIZE) && !eighth.sees(4, 0, 0, SIZE));
     }
 }

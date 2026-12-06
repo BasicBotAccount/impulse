@@ -7,17 +7,19 @@ use blocking::unblock;
 use client::{
     Registry,
     library::{GameId, titles::matched},
-    map::state::Imported,
     media::{self, Media},
     storage::Paths,
 };
 use futures::StreamExt;
-use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, Task};
-use model::{Failure, Locale, MapOffer, Ref, Snapshot, SourceId};
+use gpui_kit::{App, AppContext, Context, Entity, SharedString, Task};
+use model::{Locale, MapOffer, Ref, Snapshot, SourceId};
 
 use super::{
     board::{Abilities, Board, show},
+    kept::KeptPictures,
     live::{LiveMap, LiveRun},
+    player::PlayerMarker,
+    stage::Kept,
     titles::{Titles, TitlesEvent},
 };
 use crate::{
@@ -29,26 +31,21 @@ use crate::{
     ui::text::{Texts, content_locale},
 };
 
+mod back;
+mod events;
 mod import;
+mod nearby;
 mod pin_here;
 
-pub use pin_here::NewPin;
+use back::Back;
+pub use events::{MapsEvent, Went};
 
 // A closed map keeps its pins this long, so opening it again soon is instant; later they are read from disk again.
 // While a trainer is live in its game, it keeps them until the run ends.
 const KEPT_CLOSED: Duration = Duration::from_secs(3 * 60);
 
-/// The stage's camera: center and span.
-type Camera = Box<dyn Fn(&App) -> Option<(f64, f64, f64)>>;
-
-pub enum MapsEvent {
-    /// The tiles remembered absent may be there now: the stage asks for them again.
-    Retile,
-    /// PIN HERE WITH A SHOT in the map: whoever takes the shot answers with `pin_here`.
-    PinWithShot,
-    /// IMPORT FROM's answer, for the map still shown.
-    Imported(Result<Imported, Failure>),
-}
+/// The stage's camera.
+type Camera = Box<dyn Fn(&App) -> Option<Kept>>;
 
 pub struct Maps {
     registry: Arc<Registry>,
@@ -58,6 +55,8 @@ pub struct Maps {
     trainers: Entity<Trainers>,
     board: Entity<Board>,
     live_map: Entity<LiveMap>,
+    // Small copies of the user's pictures, for the card and the Nearby toast.
+    pictures: Entity<KeptPictures>,
     titles: Entity<Titles>,
     tiles: PathBuf,
     // The game whose maps are listed, and the one a trainer is live in.
@@ -74,16 +73,17 @@ pub struct Maps {
     chosen: usize,
     // The map and revision the board was last asked for.
     held: Option<(Ref, Option<String>)>,
-    // The minimap's dock is shown.
-    minimap: bool,
+    // The minimap or the nearby toast is wanted.
+    wanted: bool,
+    // The Nearby pin's name, from TELEPORT until the live board says it moved the player.
+    teleporting: Option<SharedString>,
+    back: Option<Back>,
     camera: Option<Camera>,
     importing: Option<Task<()>>,
     _load: Task<()>,
     _forget: Task<()>,
     _offers: Task<()>,
 }
-
-impl EventEmitter<MapsEvent> for Maps {}
 
 impl Maps {
     pub fn new(
@@ -123,7 +123,9 @@ impl Maps {
         .detach();
         let art = Media::Pictures.dir(paths);
         let board = cx.new(|_| Board::new(paths.clone(), art.clone()));
+        PlayerMarker::init(paths, cx);
         let live_board = cx.new(|_| Board::live(paths.clone(), art));
+        Self::hear_boards(&board, &live_board, cx);
         let live_map = cx.new(|cx| LiveMap::new(registry.clone(), live_board, board.clone(), Media::Tiles.dir(paths), paths, cx));
         Self {
             registry,
@@ -132,6 +134,7 @@ impl Maps {
             trainers,
             board,
             live_map,
+            pictures: cx.new(|_| KeptPictures::new(paths.map_media())),
             titles,
             tiles: Media::Tiles.dir(paths),
             game: None,
@@ -143,7 +146,9 @@ impl Maps {
             locale: content_locale(cx),
             chosen: 0,
             held: None,
-            minimap: false,
+            wanted: false,
+            teleporting: None,
+            back: None,
             camera: None,
             importing: None,
             _load: Task::ready(()),
@@ -175,6 +180,10 @@ impl Maps {
         &self.live_map
     }
 
+    pub fn pictures(&self) -> &Entity<KeptPictures> {
+        &self.pictures
+    }
+
     pub(super) fn board(&self) -> &Entity<Board> {
         &self.board
     }
@@ -188,7 +197,7 @@ impl Maps {
     }
 
     /// Where the camera is read: the board keeps it with the map's state before it lets go of the map.
-    pub(super) fn set_camera(&mut self, camera: impl Fn(&App) -> Option<(f64, f64, f64)> + 'static) {
+    pub(super) fn set_camera(&mut self, camera: impl Fn(&App) -> Option<Kept> + 'static) {
         self.camera = Some(Box::new(camera));
     }
 
@@ -418,9 +427,10 @@ impl Maps {
         self.board.update(cx, |board, _| board.keep_camera(view));
     }
 
-    /// The minimap follows the live run while its dock is shown.
-    pub fn set_minimap(&mut self, wanted: bool, cx: &mut Context<Self>) {
-        self.minimap = wanted;
+    /// The live map follows the live run while the minimap or the nearby toast is wanted.
+    pub fn set_wanted(&mut self, minimap: bool, nearby: bool, cx: &mut Context<Self>) {
+        self.wanted = minimap || nearby;
+        self.live_map.update(cx, |live, cx| live.set_nearby(nearby, cx));
         self.follow_minimap(cx);
     }
 
@@ -454,7 +464,7 @@ impl Maps {
 
     /// Only a trainer that can place the player has a run to follow.
     fn follow_minimap(&mut self, cx: &mut Context<Self>) {
-        let live = self.runs.read(cx).live_run().filter(|(_, run)| self.minimap && run.tracker.is_some());
+        let live = self.runs.read(cx).live_run().filter(|(_, run)| self.wanted && run.tracker.is_some());
         let run = live.and_then(|(game, run)| {
             let offers = self.library.read(cx).game(game)?.source.maps.clone();
             Some(LiveRun { offers, run: run.clone() })

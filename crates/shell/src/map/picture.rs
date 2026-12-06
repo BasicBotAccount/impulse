@@ -42,6 +42,11 @@ pub fn fill(image: Img, id: impl Into<ElementId>) -> AnyElement {
 pub fn stand_in(group: (usize, usize), map: &Map, board: &Board, images: &mut Images, window: &Window, cx: &App) -> AnyElement {
     let color = map.categories[group.0].color;
     let mark = images.glyph(board.icon(Some(&Face::Map(group)), cx), legible(color, cx), MARK, window, cx);
-    let tint = h_flex().absolute().size_full().justify_center().bg(Hsla { a: 0.08, ..rgb(color).into() });
+    faint(rgb(color).into(), mark)
+}
+
+/// `mark`, faint, on a wash of `color`: a stand-in for a picture.
+pub fn faint(color: Hsla, mark: impl IntoElement) -> AnyElement {
+    let tint = h_flex().absolute().size_full().justify_center().bg(Hsla { a: 0.08, ..color });
     tint.child(div().opacity(0.4).child(mark)).into_any_element()
 }

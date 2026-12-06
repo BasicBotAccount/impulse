@@ -5,15 +5,18 @@ mod board;
 mod card;
 mod groups;
 mod icons;
+mod kept;
 mod keys;
 mod link;
 mod live;
 mod maps;
 mod markers;
 mod more;
+mod nearby;
 mod packs;
 mod panel;
 mod picture;
+mod player;
 mod sidebar;
 mod stage;
 mod titles;
@@ -50,15 +53,18 @@ use crate::{
 };
 use board::{Board, BoardEvent};
 use card::Card;
+pub use kept::KeptPictures;
 pub use keys::bind_keys;
 use keys::{CONTEXT, CloseMap, FindPlace, NextMedia, PreviousMedia, ToggleSidebar};
 pub use link::TitlePicker;
 pub use live::LiveMap;
-pub use maps::{Maps, MapsEvent, NewPin};
+pub use maps::{Maps, MapsEvent, Went};
 use more::{More, TourAsked};
+pub use nearby::{Face, Nearby, Picture, Spot};
 use packs::CompareBar;
 use panel::{linkable, linked, unlink};
 pub use panel::{map_panel, paneled};
+pub use picture::{faint, fill, picture};
 use sidebar::Sidebar;
 use stage::Stage;
 use views::Reminder;
@@ -135,7 +141,7 @@ impl MapView {
         // What the map did where no view shows it.
         cx.subscribe_in(&board, window, |_, _, event: &BoardEvent, window, cx| {
             let note = match event {
-                BoardEvent::Teleported { to } => toast(t(cx, key::MAP_TELEPORTED)).description(position_text(*to, whole, cx)),
+                BoardEvent::Teleported { to, .. } => toast(t(cx, key::MAP_TELEPORTED)).description(position_text(*to, whole, cx)),
                 BoardEvent::MarkDeleted => toast(t(cx, key::MAP_PIN_DELETED)),
                 _ => return,
             };
@@ -150,7 +156,7 @@ impl MapView {
         let stage = cx.new(|cx| Stage::new(board.clone(), Media::Tiles.dir(paths), more.clone(), cx));
         cx.subscribe_in(&maps, window, |view, _, event: &MapsEvent, window, cx| match event {
             MapsEvent::Retile => view.stage.update(cx, |stage, cx| stage.retile(cx)),
-            MapsEvent::PinWithShot => {}
+            MapsEvent::PinWithShot | MapsEvent::Teleported { .. } | MapsEvent::Found(_) | MapsEvent::Pinned { .. } => {}
             MapsEvent::Imported(result) => {
                 let note = match result {
                     Ok(Imported { found, added, updated }) => {
@@ -167,7 +173,8 @@ impl MapView {
         })
         .detach();
         let sidebar = cx.new(|cx| Sidebar::new(maps.clone(), window, cx));
-        let card = cx.new(|cx| Card::new(board.clone(), Media::Videos.dir(paths), paths.map_media(), window, cx));
+        let card = cx
+            .new(|cx| Card::new(board.clone(), maps.read(cx).pictures().clone(), Media::Videos.dir(paths), paths.map_media(), window, cx));
         let reminder = cx.new(|cx| Reminder::new(board.clone(), focus.clone(), cx));
         let compare = cx.new(|cx| CompareBar::new(board.clone(), focus.clone(), cx));
         let linker = cx.new(|cx| TitlePicker::new(maps.clone(), library.clone(), cx));

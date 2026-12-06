@@ -7,7 +7,7 @@ use gpui_kit::{App, Window};
 use model::Point;
 
 use super::{
-    Moving, Stage,
+    Grip, Moving, Stage,
     camera::{Camera, Pixel},
 };
 use crate::map::{
@@ -38,7 +38,7 @@ impl Stage {
 
     /// The user's pin on its way, and where it is now.
     pub(super) fn moving(&self, camera: &Camera) -> Option<Held> {
-        let moving = self.drag.as_ref()?.moving.as_ref()?;
+        let Grip::Pin(moving) = &self.drag.as_ref()?.grip else { return None };
         Some((moving.id.clone(), camera.to_plane(self.tip(moving), self.size())))
     }
 

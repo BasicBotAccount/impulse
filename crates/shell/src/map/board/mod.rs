@@ -7,9 +7,11 @@ mod listing;
 mod marks;
 mod media;
 mod packs;
+mod spot;
 mod teleport;
+mod tracking;
 
-use std::{mem, path::PathBuf, rc::Rc, time::Duration};
+use std::{path::PathBuf, rc::Rc, time::Duration};
 
 use anyhow::Result;
 use client::{
@@ -29,6 +31,7 @@ pub use groups::{GroupEdit, Home};
 pub use listing::{Marks, Place};
 pub use media::{Attach, Target};
 pub use packs::{Changed, Compare};
+pub use spot::{Found, Pinned, Then};
 pub use teleport::Abilities;
 
 use listing::Scope;
@@ -36,7 +39,7 @@ use listing::Scope;
 use super::{icons::Icons, markers::GroupIcon};
 use crate::{
     Load,
-    run::{Fix, Lease, Run, Tracked},
+    run::{Lease, Run},
 };
 
 // How often the open map wants the player's position, and the minimap, which follows the player.
@@ -46,8 +49,9 @@ const LIVE_EVERY: Duration = Duration::from_millis(250);
 pub enum BoardEvent {
     /// A map went up; `first`: another map than the one shown, not a fresher copy of it; `retiled`: its tiles differ.
     Installed { first: bool, retiled: bool },
-    /// The player moved; only the stage draws where. A notify tells whether there is a player at all.
-    Moved,
+    /// The player moved, or was lost (`fix` false: the position is the last one); only the stage draws where. A notify
+    /// tells whether there is a player at all.
+    Moved { fix: bool },
     /// What shows changed: filters, layers, the search, found pins.
     Filtered,
     /// A pin or a mark of the user's was opened or closed.
@@ -58,8 +62,10 @@ pub enum BoardEvent {
     MarkMoved,
     /// The view should show `to`; `close`: near enough to tell pins apart.
     Bring { to: Point, close: bool },
-    /// The trainer moved the player to `to`.
-    Teleported { to: [f64; 3] },
+    /// The trainer moved the player to `to`, from where the run's last fix with its height had them.
+    Teleported { to: [f64; 3], from: Option<[f64; 3]> },
+    /// `Then::Found` marked a pin.
+    Found(Found),
     /// A pin of the user's was deleted.
     MarkDeleted,
     /// A word of a pin of the user's in a group changed: what a list or a search holds, not what the map counts.
@@ -100,6 +106,8 @@ pub struct Board {
     pub bearing: Option<Bearing>,
     // `player` is a current fix with its height: a pin can keep it.
     pub here: bool,
+    /// The tracker's last word was a fix: `player` is where the player is now.
+    pub fixed: bool,
     // What went wrong last, shown on the map.
     pub note: Option<Failure>,
     // The open game's TELEPORT HEIGHT, which `Maps` keeps here.
@@ -116,6 +124,8 @@ pub struct Board {
     // COMPARE ON MAP, and what WITH PACKS marks.
     compare: Option<Compare>,
     pub changed: Option<Rc<Changed>>,
+    // Done once the map asked for is in.
+    waiting: Option<Then>,
     _fixes: Option<(Lease, Subscription)>,
 }
 
@@ -159,6 +169,7 @@ impl Board {
             player: None,
             bearing: None,
             here: false,
+            fixed: false,
             note: None,
             lift: 0.,
             abilities: Abilities::default(),
@@ -168,6 +179,7 @@ impl Board {
             packing: false,
             compare: None,
             changed: None,
+            waiting: None,
             _fixes: None,
         }
     }
@@ -232,7 +244,7 @@ impl Board {
         cx.notify();
     }
 
-    /// A fresh copy of the map on screen keeps the user's state, not what refers to its pins.
+    /// A fresh copy of the map on screen keeps the user's state and the open card, its pin found by id.
     /// `icons`: those of another board's copy; `None` cuts this copy's own.
     fn install(&mut self, map: Rc<Map>, icons: Option<Entity<Icons>>, cx: &mut Context<Self>) {
         let icons = icons.unwrap_or_else(|| cx.new(|cx| Icons::new(&map, self.art.clone(), cx)));
@@ -247,12 +259,17 @@ impl Board {
         if !self.saved.view().hidden_labels.is_empty() {
             self.saved_mut().view_mut().resolve(&map.regions);
         }
-        (self.map, self.selected, self.mark, self.haystacks) = (Load::Ready(map), None, None, Vec::new());
+        let selected = match (&self.map, self.selected) {
+            (Load::Ready(shown), Some(at)) => shown.pins.get(at).and_then(|pin| map.pins.iter().position(|again| again.id == pin.id)),
+            _ => None,
+        };
+        (self.map, self.selected, self.haystacks) = (Load::Ready(map), selected, Vec::new());
         self.index();
         self.recount();
         self.want_icons(cx);
         self.watch(cx);
         cx.emit(BoardEvent::Installed { first, retiled });
+        self.waited(cx);
         cx.notify();
     }
 
@@ -288,10 +305,12 @@ impl Board {
         Rc::make_mut(&mut self.saved)
     }
 
-    /// The stage's camera, kept with the map at the next save.
-    pub fn keep_camera(&mut self, camera: Option<(f64, f64, f64)>) {
-        if self.saved.view().camera != camera {
-            self.saved_mut().view_mut().camera = camera;
+    /// The stage's camera (center and span, turn), kept with the map at the next save.
+    pub fn keep_camera(&mut self, kept: Option<((f64, f64, f64), f64)>) {
+        let (camera, angle) = (kept.map(|(camera, _)| camera), kept.map_or(0., |(_, angle)| angle));
+        if (self.saved.view().camera, self.saved.view().angle) != (camera, angle) {
+            let view = self.saved_mut().view_mut();
+            (view.camera, view.angle) = (camera, angle);
         }
     }
 
@@ -378,15 +397,6 @@ impl Board {
         open
     }
 
-    pub fn set_run(&mut self, run: Option<Run>, cx: &mut Context<Self>) {
-        self.run = run;
-        if self.run.is_none() {
-            (self.player, self.bearing, self.here) = (None, None, false);
-        }
-        self.watch(cx);
-        cx.notify();
-    }
-
     pub fn on_screen(&self, id: &Ref) -> bool {
         self.open && self.id.as_ref() == Some(id)
     }
@@ -409,7 +419,7 @@ impl Board {
     /// Lets go of the copy shown and of what points into it.
     fn unload(&mut self) {
         (self.map, self.icons, self.settled, self.haystacks) = (Load::Pending, None, false, Vec::new());
-        (self.selected, self.mark) = (None, None);
+        (self.selected, self.mark, self.waiting) = (None, None, None);
     }
 
     /// The map up, and its id.
@@ -424,55 +434,6 @@ impl Board {
             self.set_compare(None, cx);
         }
         self.watch(cx);
-    }
-
-    /// Asks the run's tracker for fixes while the map is open and both the trainer and the map can place the player;
-    /// closed, it shows where the player last was.
-    fn watch(&mut self, cx: &mut Context<Self>) {
-        let frame = match &self.map {
-            Load::Ready(map) => map.frame.clone(),
-            _ => None,
-        };
-        let tracker = self.run.as_ref().and_then(|run| run.tracker.clone());
-        let (Some(tracker), Some(frame)) = (tracker, frame) else {
-            self._fixes = None;
-            return;
-        };
-        let lease = self.open.then(|| tracker.update(cx, |tracker, cx| tracker.lease(self.every, &frame, cx)));
-        // Where the player was and the way they last went, before the next fix.
-        match tracker.read(cx).last() {
-            Some(fix) => self.fixed(fix, cx),
-            None => self.lost(cx),
-        }
-        let Some(lease) = lease else {
-            self._fixes = None;
-            return;
-        };
-        let fixes = cx.subscribe(&tracker, |board, _, tracked: &Tracked, cx| match tracked {
-            Tracked::Fix(fix) => board.fixed(*fix, cx),
-            Tracked::Lost => board.lost(cx),
-        });
-        self._fixes = Some((lease, fixes));
-    }
-
-    /// The last position stays, to teleport from at its height; the way is no longer known.
-    fn lost(&mut self, cx: &mut Context<Self>) {
-        let here = mem::take(&mut self.here);
-        if self.bearing.take().is_some() || here {
-            cx.emit(BoardEvent::Moved);
-        }
-    }
-
-    /// Tells the stage only when the player, the bearing or `here` changed.
-    fn fixed(&mut self, fix: Fix, cx: &mut Context<Self>) {
-        if self.player == Some(fix.position) && self.bearing == fix.bearing && self.here == fix.height {
-            return;
-        }
-        if self.player.replace(fix.position).is_none() {
-            cx.notify();
-        }
-        (self.bearing, self.here) = (fix.bearing, fix.height);
-        cx.emit(BoardEvent::Moved);
     }
 }
 

@@ -81,7 +81,7 @@ impl More {
         .detach();
         cx.subscribe(&board, |more, board, event: &BoardEvent, cx| {
             // A disabled button keeps its focus: it stays focusable.
-            if matches!(event, BoardEvent::Moved) && pinnable(board.read(cx)) != more.pins {
+            if matches!(event, BoardEvent::Moved { .. }) && pinnable(board.read(cx)) != more.pins {
                 cx.notify();
             }
         })
@@ -246,12 +246,14 @@ enum Pin {
 
 /// The map's keys, fixed (`keys.rs`), and their caps: FOLLOW only where the trainer places the player, TELEPORT where it
 /// teleports.
-const MAP_KEYS: [(Key, Key); 6] = [
+const MAP_KEYS: [(Key, Key); 8] = [
     (key::MAP_SIDEBAR, key::MAP_SIDEBAR_KEY),
     (key::MAP_FIND, key::MAP_SEARCH_KEY),
     (key::MAP_FOLLOW, key::MAP_FOLLOW_KEY),
     (key::MAP_MARK_FOUND, key::MAP_FOUND_KEY),
     (key::MAP_TELEPORT, key::MAP_TELEPORT_KEY),
+    (key::MAP_TURN, key::MAP_TURN_KEY),
+    (key::MAP_NORTH, key::MAP_NORTH_KEY),
     (key::MAP_MEDIA_TURN, key::MAP_MEDIA_TURN_KEY),
 ];
 

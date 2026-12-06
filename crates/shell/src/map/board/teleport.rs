@@ -5,7 +5,7 @@ use client::map::state::UserPin;
 use gpui_kit::Context;
 use model::{Map, Point};
 
-use super::{Board, BoardEvent, plane};
+use super::{Board, BoardEvent, Pinned, plane};
 use crate::Load;
 
 /// What the open game's trainer can do, known before it runs.
@@ -93,6 +93,36 @@ impl Board {
         }
     }
 
+    /// Whether the pin named by `pin` can be teleported to now.
+    pub fn can_teleport_to_pin(&self, pin: &Pinned) -> bool {
+        let Load::Ready(map) = &self.map else { return false };
+        match pin {
+            Pinned::Map(id) => self.map_pin_teleport(map, id).is_some(),
+            Pinned::Mine(id) => self.saved.pin(id).is_some_and(|mark| self.can_teleport_to_mark(map, mark)),
+        }
+    }
+
+    /// To the pin named by `pin`, as its card's TELEPORT would.
+    pub fn teleport_to_pin(&mut self, pin: &Pinned, cx: &mut Context<Self>) {
+        let Load::Ready(map) = &self.map else { return };
+        match pin {
+            Pinned::Map(id) => {
+                if let Some(to) = self.map_pin_teleport(map, id) {
+                    self.teleport(to, cx);
+                }
+            }
+            Pinned::Mine(id) => {
+                if self.can_teleport_to_pin(pin) {
+                    self.teleport_to_mark(id, cx);
+                }
+            }
+        }
+    }
+
+    fn map_pin_teleport(&self, map: &Map, id: &str) -> Option<[f64; 3]> {
+        self.pin_teleport(map, map.pins.iter().position(|pin| *pin.id == *id)?)
+    }
+
     /// T: to the open card's pin or mark, as its TELEPORT would.
     pub fn teleport_to_selected(&mut self, cx: &mut Context<Self>) {
         let Load::Ready(map) = &self.map else { return };
@@ -117,6 +147,8 @@ impl Board {
     fn teleport_exact(&mut self, to: [f64; 3], cx: &mut Context<Self>) {
         let Some(run) = &self.run else { return };
         let session = run.session.clone();
+        // The tracker's, fresher than this board's while another board asks for fixes.
+        let from = run.tracker.as_ref().and_then(|tracker| tracker.read(cx).last()).filter(|fix| fix.height).map(|fix| fix.position);
         self.note = None;
         cx.spawn(async move |board, cx| {
             let moved = session.teleport(to).await;
@@ -126,7 +158,7 @@ impl Board {
             board
                 .update(cx, |board, cx| {
                     if moved.is_ok() {
-                        cx.emit(BoardEvent::Teleported { to });
+                        cx.emit(BoardEvent::Teleported { to, from });
                     }
                     board.note = moved.err();
                     cx.notify();
