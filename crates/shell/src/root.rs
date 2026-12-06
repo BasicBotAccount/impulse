@@ -15,10 +15,8 @@ use crate::{
     help::Help,
     map::{MapEvent, MapView},
     overlay::Layer,
-    page::Page,
+    page::{Page, Provided},
     placement::{self, Keeper},
-    remote::Serve,
-    run::Elevation,
 };
 
 const MAP_INSET: f32 = 40.;
@@ -40,13 +38,11 @@ pub struct Root {
 }
 
 impl Root {
-    /// `serve`: the remote panel's server, in a build with it.
     pub fn new(
         registry: Arc<Registry>,
         plugins: Arc<client::plugins::Plugins>,
         data_dir: PathBuf,
-        serve: Option<Serve>,
-        elevation: Elevation,
+        provided: Provided,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -55,7 +51,7 @@ impl Root {
         // Before the page: it opens the disclaimer as it is made.
         let dialogs = Dialogs::new(window, cx);
         // The page opens the look (its settings): the kit's hosts and the stage read it.
-        let page = cx.new(|cx| Page::new(registry, plugins, paths, serve, elevation, window, cx));
+        let page = cx.new(|cx| Page::new(registry, plugins, paths, provided, window, cx));
         let (toasts, tips) = (Toasts::new(window, cx), TipLayer::new(window, cx));
         let stage = cx.new(|cx| Stage::new(window, cx));
         placement::show(&stage, window, cx);

@@ -39,6 +39,7 @@ mod minimap;
 mod nearby;
 mod pin_here;
 mod route;
+mod sync;
 
 use back::Back;
 pub use events::{MapsEvent, Went};
@@ -87,6 +88,8 @@ pub struct Maps {
     tracked: Option<Tracked>,
     camera: Option<Camera>,
     importing: Option<Task<()>>,
+    // The big board's count of changes to the state last heard (`MapsEvent::Edited`).
+    edits: u64,
     _load: Task<()>,
     _forget: Task<()>,
     _offers: Task<()>,
@@ -133,6 +136,14 @@ impl Maps {
         PlayerMarker::init(paths, cx);
         let live_board = cx.new(|_| Board::live(paths.clone(), art));
         Self::hear_boards(&board, &live_board, cx);
+        cx.observe(&board, |maps, board, cx| {
+            let edits = board.read(cx).edits();
+            if edits != maps.edits {
+                maps.edits = edits;
+                cx.emit(MapsEvent::Edited);
+            }
+        })
+        .detach();
         let live_map = cx.new(|cx| LiveMap::new(registry.clone(), live_board, board.clone(), Media::Tiles.dir(paths), paths, cx));
         Self {
             registry,
@@ -160,6 +171,7 @@ impl Maps {
             tracked: None,
             camera: None,
             importing: None,
+            edits: 0,
             _load: Task::ready(()),
             _forget: Task::ready(()),
             _offers: Task::ready(()),

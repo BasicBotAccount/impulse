@@ -47,6 +47,8 @@ jobs:
         run: cargo test --quiet -p checks -p updater
 
       - name: Build
+        env:
+          IMPULSE_GOOGLE_CLIENT_SECRET: ${{ secrets.IMPULSE_GOOGLE_CLIENT_SECRET }}
         run: cargo build --release
 
       - name: Publish

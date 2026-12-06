@@ -12,7 +12,7 @@ use client::{
 };
 use gpui_kit::{AppContext as _, TitlebarOptions, WindowOptions, px, size};
 use model::{Ref, SourceId};
-use shell::{Elevation, Pending, Root};
+use shell::{CloudSync, Elevation, Pending, Provided, Root};
 use wand::Wand;
 
 use self::{host::Hosted, plugins::Host};
@@ -68,6 +68,8 @@ fn main() {
         caches: Some(wand),
         ..Capabilities::default()
     });
+    let drive = Arc::new(::drive::Drive::open(paths.drive()));
+    let cloud = CloudSync { store: drive.clone(), account: drive };
     let store = ::plugins::Store::new(paths.plugins(), paths.plugin_lock(), paths.plugin_cache());
     let plugins = Arc::new(client::plugins::Plugins::new(Arc::new(Host(store)), registry.clone()));
     plugins.start();
@@ -95,8 +97,10 @@ fn main() {
         });
         #[cfg(not(feature = "remote"))]
         let serve = None;
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Root::new(registry, plugins, data_dir, serve, elevation, window, cx)))
-            .expect("failed to open window");
+        gpui_kit::open_window(options, cx, |window, cx| {
+            cx.new(|cx| Root::new(registry, plugins, data_dir, Provided { serve, elevation, cloud }, window, cx))
+        })
+        .expect("failed to open window");
         // gpui-pre-windows keeps running after the last window closes.
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

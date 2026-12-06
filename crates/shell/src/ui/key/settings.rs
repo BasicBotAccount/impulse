@@ -26,6 +26,7 @@ pub const SOUNDS_REFUSED: Key = Key("sounds-refused");
 pub const SOUNDS_PROMPT: Key = Key("sounds-prompt");
 pub const SETTINGS_APP: Key = Key("settings-app");
 pub const SETTINGS_RESOURCES: Key = Key("settings-resources");
+pub const SETTINGS_SYNC: Key = Key("settings-sync");
 pub const SETTINGS_PLUGINS: Key = Key("settings-plugins");
 pub const SETTINGS_ABOUT: Key = Key("settings-about");
 pub const ACCENT: Key = Key("accent");

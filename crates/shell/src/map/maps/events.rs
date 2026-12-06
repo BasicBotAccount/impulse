@@ -20,6 +20,8 @@ pub enum MapsEvent {
     Imported(Result<Imported, Failure>),
     /// TELEPORT moved the player; `back`: TELEPORT BACK can return now.
     Teleported { went: Went, back: bool },
+    /// The user's state of a map changed here (a mark, a pin, a delete): something new for the user's other PCs.
+    Edited,
     /// MARK FOUND marked the Nearby pin.
     Found(Found),
     /// PIN HERE placed a pin on the map named, with a small copy of its shot.
@@ -47,7 +49,8 @@ impl Maps {
                     cx.emit(MapsEvent::Teleported { went: Went::Pin(name), back: maps.back.is_some() });
                 }
             }
-            BoardEvent::Installed { .. } => maps.reconcile(cx),
+            // A pin another PC found or deleted may be the tracked one.
+            BoardEvent::Installed { .. } | BoardEvent::Filtered => maps.reconcile(cx),
             _ => {}
         })
         .detach();

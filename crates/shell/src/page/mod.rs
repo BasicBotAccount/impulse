@@ -43,6 +43,7 @@ use crate::{
     setup::Setup,
     sounds::{Cues, SoundsView},
     sources::Sources,
+    sync::{CloudSync, SyncView, Syncer},
     systray::TrayIcon,
     trainer::{TrainerEvent, Trainers},
     update::{UpdatePanel, Updates},
@@ -98,16 +99,24 @@ pub struct Page {
     _sources: Entity<Sources>,
 }
 
+/// What the app gives the window besides the registry and the plugins.
+pub struct Provided {
+    /// The remote panel's server, in a build with it.
+    pub serve: Option<Serve>,
+    pub elevation: Elevation,
+    pub cloud: CloudSync,
+}
+
 impl Page {
     pub fn new(
         registry: Arc<Registry>,
         plugins: Arc<client::plugins::Plugins>,
         paths: Paths,
-        serve: Option<Serve>,
-        elevation: Elevation,
+        provided: Provided,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let Provided { serve, elevation, cloud } = provided;
         let sources = cx.new(|cx| Sources::new(&registry, cx));
         let settings = cx.new(|cx| Settings::new(&paths, registry.clone(), &sources, cx));
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
@@ -133,6 +142,7 @@ impl Page {
         cx.observe(&maps, |_, _, cx| cx.notify()).detach();
         let resources = cx.new(|cx| Resources::new(registry.clone(), &paths, &sources, maps.clone(), cx));
         let plugins = cx.new(|cx| Plugins::new(plugins, cx));
+        let sync = cx.new(|cx| Syncer::new(cloud.store, cloud.account, maps.clone(), settings.clone(), &paths, cx));
         // Only a source the page reads from reloads it: a plugin's answer cache must not stop a live trainer.
         let plays = registry.clone();
         cx.subscribe(&resources, move |page, _, event: &ResourcesEvent, cx| match event {
@@ -174,6 +184,7 @@ impl Page {
             hotkeys: cx.new(|cx| HotkeySettings::new(hotkeys.clone(), cx)).into(),
             sounds: cx.new(|cx| SoundsView::new(settings.clone(), cues.clone(), cx)).into(),
             resources: cx.new(|cx| ResourcesView::new(resources.clone(), hotkeys.clone(), cx)).into(),
+            sync: cx.new(|cx| SyncView::new(sync, cx)).into(),
             plugins: cx.new(|cx| PluginsView::new(plugins.clone(), window, cx)).into(),
             about: cx.new(|_| AboutView::new(update_panel.into())).into(),
         };

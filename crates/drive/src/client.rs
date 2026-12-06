@@ -194,13 +194,15 @@ impl Inner {
             return Err(failed(FailureKind::Refused, "the folder permission was not given"));
         }
         let refresh_token = tokens.refresh_token.clone().ok_or_else(|| failed(FailureKind::Internal, "no refresh token"))?;
-        let email = tokens.id_token.as_deref().and_then(oauth::email_of).unwrap_or_default();
+        // The address names the account whose store the app's records are about: without it nothing is kept.
+        let email = tokens.id_token.as_deref().and_then(oauth::email_of).ok_or_else(|| failed(FailureKind::Refused, "no address came"))?;
         let saved = Saved { refresh_token, email: email.clone() };
-        // The user gave up while Google was answering: no sign-in comes of it.
+        let _alone = lock(&self.transition);
+        // The user gave up while Google was answering: no sign-in comes of it. Checked under the lock, so a
+        // sign-out that follows the give-up cannot come before the sign-in it meant to end.
         if cancel.load(Ordering::Relaxed) {
             return Err(failed(FailureKind::Refused, "the sign-in was given up"));
         }
-        let _alone = lock(&self.transition);
         session::save(&self.file, &saved).map_err(|e| failed(FailureKind::Internal, format!("{e:#}")))?;
         let mut state = lock(&self.state);
         state.epoch += 1;

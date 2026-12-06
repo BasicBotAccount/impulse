@@ -4,6 +4,7 @@
 
 mod changes;
 mod erase;
+mod gate;
 mod ident;
 mod import;
 mod layers;
@@ -26,7 +27,8 @@ use self::records::{Flags, delete, flip, is_on, stamp, touch};
 use self::views::Views;
 pub use self::{
     changes::{Added, Changes},
-    erase::{erase, kept},
+    erase::kept,
+    gate::{Claim, claim},
     ident::{Known, known},
     import::Imported,
     layers::{Category, Face, Group, GroupDiff, Hide, Layers},
@@ -193,6 +195,7 @@ impl Saved {
     /// Map `id`'s state; one without any hides what its source hides by default. The first load of a map takes over
     /// the file older builds kept (blocking, tiny).
     pub fn load(paths: &Paths, id: &Ref, map: &Map) -> Self {
+        gate::wait(id);
         let files = paths.map_files(id);
         // Kept in memory only: the older file stays for the next load to try again, nothing written over it.
         if let Err(failed) = take_over(paths, id, &files, || View::first(map)) {
@@ -222,13 +225,13 @@ impl Saved {
             log::warn!("map state not taken over: {:#}", failed.0);
             return None;
         }
-        let mut saved = Self::read(paths, id);
+        let mut saved = Self::read_marks(paths, id);
         saved.ident = Ident::load(files.ident(), id);
         Some(saved)
     }
 
     /// Writes the marks, records and identity, or says why not: what no board holds is changed with this.
-    pub(crate) fn commit(&mut self) -> anyhow::Result<()> {
+    pub fn commit(&mut self) -> anyhow::Result<()> {
         self.progress.try_flush()?;
         self.mine.try_flush()?;
         self.ident.try_flush()
@@ -240,6 +243,11 @@ impl Saved {
         *saved.progress.get_mut() = progress;
         *saved.mine.get_mut() = mine;
         saved
+    }
+
+    /// What the marks or the records hold has not reached the disk.
+    pub fn unsaved(&self) -> bool {
+        self.progress.unsaved() || self.mine.unsaved()
     }
 
     /// Writes what changed (blocking, tiny).

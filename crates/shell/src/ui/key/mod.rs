@@ -12,10 +12,13 @@ mod page;
 mod remote;
 mod run;
 mod settings;
+mod sync;
 mod update;
 
 use i18n::Key;
-pub use {about::*, cheats::*, help::*, log_view::*, look::*, map::*, overlay::*, page::*, remote::*, run::*, settings::*, update::*};
+pub use {
+    about::*, cheats::*, help::*, log_view::*, look::*, map::*, overlay::*, page::*, remote::*, run::*, settings::*, sync::*, update::*,
+};
 
 pub const OFF: Key = Key("off");
 pub const ON: Key = Key("on");

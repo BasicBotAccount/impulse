@@ -32,17 +32,19 @@ enum Tab {
     Sounds,
     App,
     Resources,
+    Sync,
     Plugins,
     About,
 }
 
-const TABS: [(Key, Tab); 8] = [
+const TABS: [(Key, Tab); 9] = [
     (key::SETTINGS_APPEARANCE, Tab::Appearance),
     (key::SETTINGS_OVERLAY, Tab::Overlay),
     (key::SETTINGS_HOTKEYS, Tab::Hotkeys),
     (key::SETTINGS_SOUNDS, Tab::Sounds),
     (key::SETTINGS_APP, Tab::App),
     (key::SETTINGS_RESOURCES, Tab::Resources),
+    (key::SETTINGS_SYNC, Tab::Sync),
     (key::SETTINGS_PLUGINS, Tab::Plugins),
     (key::SETTINGS_ABOUT, Tab::About),
 ];
@@ -73,6 +75,7 @@ pub struct Tabs {
     pub hotkeys: AnyView,
     pub sounds: AnyView,
     pub resources: AnyView,
+    pub sync: AnyView,
     pub plugins: AnyView,
     pub about: AnyView,
 }
@@ -224,6 +227,7 @@ impl Render for SettingsView {
                 Tab::Sounds => self.tabs.sounds.clone().into_any_element(),
                 Tab::App => self.app(cx).into_any_element(),
                 Tab::Resources => self.tabs.resources.clone().into_any_element(),
+                Tab::Sync => self.tabs.sync.clone().into_any_element(),
                 Tab::Plugins => self.tabs.plugins.clone().into_any_element(),
                 Tab::About => self.tabs.about.clone().into_any_element(),
             }),

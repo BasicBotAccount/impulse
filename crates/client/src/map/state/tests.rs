@@ -456,7 +456,7 @@ fn deleting_a_maps_data_turns_marks_off_and_records_into_tombstones_and_leaves_o
     other.flush();
     assert!(kept(&paths, &gone));
 
-    erase(&paths, &gone).unwrap();
+    super::erase::erase(&paths, &gone).unwrap();
     assert!(!kept(&paths, &gone) && kept(&paths, &kept_map));
     assert!(!paths.map_files(&gone).view().exists());
     let written: serde_json::Value = serde_json::from_slice(&fs::read(paths.map_files(&gone).preset("mine")).unwrap()).unwrap();

@@ -23,6 +23,7 @@ mod settings;
 mod setup;
 mod sounds;
 mod sources;
+mod sync;
 mod systray;
 mod trainer;
 mod ui;
@@ -34,10 +35,12 @@ use client::{Load, Registry, media::Media, storage::Paths};
 use gpui_kit::{App, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+pub use page::Provided;
 pub use placement::restore as window_placement;
 pub use remote::Serve;
 pub use root::Root;
 pub use run::{Elevation, Hosted, Pending};
+pub use sync::CloudSync;
 pub use ui::assets::Assets;
 
 pub fn init(data_dir: &Path, registry: Arc<Registry>, fonts: Vec<(String, Vec<u8>)>, cx: &mut App) {

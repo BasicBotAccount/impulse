@@ -13,15 +13,15 @@ use super::{
 use crate::storage::{Paths, Stored};
 
 impl Saved {
-    /// Map `id`'s marks, records and packs as they are on disk: no map at hand, nothing taken over.
-    pub(super) fn read(paths: &Paths, id: &Ref) -> Self {
+    /// Map `id`'s marks and records as they are on disk: no map at hand, nothing taken over, no packs.
+    pub(super) fn read_marks(paths: &Paths, id: &Ref) -> Self {
         let files = paths.map_files(id);
-        Self {
-            progress: Stored::load(files.progress()),
-            mine: Stored::load(files.preset(MINE)),
-            packs: packs::load(&files, id),
-            ..Self::default()
-        }
+        Self { progress: Stored::load(files.progress()), mine: Stored::load(files.preset(MINE)), ..Self::default() }
+    }
+
+    /// `read_marks` with the packs taken in.
+    pub(super) fn read(paths: &Paths, id: &Ref) -> Self {
+        Self { packs: packs::load(&paths.map_files(id), id), ..Self::read_marks(paths, id) }
     }
 }
 

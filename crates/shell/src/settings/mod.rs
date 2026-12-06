@@ -146,6 +146,8 @@ pub struct Prefs {
     pub nearby: nearby::Settings,
     /// Which notes the overlay shows over the game, and how long.
     pub toasts: ToastChoices,
+    /// Keeping the maps the same on the user's PCs.
+    pub sync: crate::sync::Choices,
     pub mods: ModsChoices,
     /// On, Impulse does not look for a new version by itself; CHECK NOW still does.
     pub no_update_check: bool,

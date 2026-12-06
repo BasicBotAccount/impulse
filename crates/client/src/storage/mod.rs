@@ -44,6 +44,8 @@ entries! {
     player: "player.json",
     resources: "resources.json",
     sync: "sync.json",
+    // The sealed sign-in to Google Drive (`drive`).
+    drive: "drive.dat",
     remote_devices: "remote.json",
     map_links: "map-links.json",
     trainer_links: "trainer-links.json",

@@ -124,7 +124,7 @@ impl Notes {
             }
             MapsEvent::Found(found) => (Kind::Found, self::found(found.name.clone(), found.group.clone(), found.tally, cx)),
             MapsEvent::Pinned { map, shot } => (Kind::Pinned, pinned(map.clone(), shot.clone(), cx)),
-            MapsEvent::Retile | MapsEvent::PinWithShot | MapsEvent::Imported(_) => return,
+            MapsEvent::Retile | MapsEvent::PinWithShot | MapsEvent::Imported(_) | MapsEvent::Edited => return,
         };
         self.push(kind, toast, cx);
     }

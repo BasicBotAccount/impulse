@@ -22,8 +22,12 @@ use crate::{
 
 /// A public client: PKCE stands where a secret would.
 const CLIENT_ID: &str = "392778436489-icebavp3pcird26g97tsasg41tejvkpj.apps.googleusercontent.com";
-/// A desktop client's secret is no secret, Google says to ship it; None until Google's token call asks for one.
-const CLIENT_SECRET: Option<&str> = None;
+/// Google's token call wants a desktop client's secret too, though it is no secret there. The repository is public, so the
+/// build brings it (`IMPULSE_GOOGLE_CLIENT_SECRET`; a repository secret in a release build).
+const CLIENT_SECRET: Option<&str> = match option_env!("IMPULSE_GOOGLE_CLIENT_SECRET") {
+    Some(secret) if !secret.is_empty() => Some(secret),
+    _ => None,
+};
 pub(crate) const DRIVE_SCOPE: &str = "https://www.googleapis.com/auth/drive.appdata";
 /// The account's address comes with the token (`openid email`), with no call of its own.
 const SCOPE: &str = "https://www.googleapis.com/auth/drive.appdata openid email";
@@ -87,6 +91,9 @@ fn tokens(service: &Service, params: &[(&str, &str)]) -> Result<Tokens, Failure>
     }
     let reply = http::run(|agent| agent.post(&service.token).send_form(form))?;
     if reply.status != 200 {
+        if CLIENT_SECRET.is_none() {
+            log::warn!("this build has no Google client secret (IMPULSE_GOOGLE_CLIENT_SECRET): Google may refuse the call");
+        }
         return Err(http::failure(reply.status, &reply.body));
     }
     serde_json::from_slice(&reply.body).map_err(|_| failed(FailureKind::Internal, "the token answer does not read"))

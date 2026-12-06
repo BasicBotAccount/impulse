@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use model::Ref;
 use serde::{Deserialize, Serialize};
 
@@ -113,6 +113,12 @@ pub fn merge_files(paths: &Paths, id: &Ref, replicas: &[Replica]) -> Result<Repl
         saved.commit()?;
     }
     Ok(saved.replica(id))
+}
+
+/// `merge_files` for a worker thread, which a `Replica` (it holds `Rc`s) cannot cross: documents go as their bytes.
+pub fn merge_documents(paths: &Paths, id: &Ref, documents: &[Vec<u8>]) -> Result<Vec<u8>> {
+    let replicas = documents.iter().map(|bytes| Replica::parse(bytes).map_err(|e| anyhow!("{e}"))).collect::<Result<Vec<_>>>()?;
+    Ok(merge_files(paths, id, &replicas)?.bytes())
 }
 
 impl Preset {
@@ -247,6 +253,18 @@ mod tests {
         saved.merge(&live);
         saved.merge(&gone);
         assert!(saved.found("x") && saved.my_pins().next().is_none());
+    }
+
+    #[test]
+    fn documents_merged_as_bytes_land_in_the_files_and_come_back_as_bytes() {
+        let (dir, paths) = device("bytes");
+        let m = id("m");
+        let claim = crate::map::state::claim(&m).unwrap();
+        let (theirs, ours) = (pin_doc("a", false).bytes(), claim.merge(&paths, &[pin_doc("a", false).bytes()]).unwrap());
+        assert_eq!(Replica::parse(&ours).unwrap().bytes(), theirs, "what was taken in is what is held");
+        assert_eq!(names(&Saved::open(&paths, &m).unwrap()), ["a"], "and it is on disk");
+        assert!(claim.merge(&paths, &[b"{".to_vec()]).is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -66,6 +66,11 @@ impl<T: Serialize + DeserializeOwned + Default> Stored<T> {
         self.saves
     }
 
+    /// Changes are waiting for a save: a flush failed or has not come yet.
+    pub fn unsaved(&self) -> bool {
+        self.dirty
+    }
+
     /// The value to change now and save at the next `flush`.
     pub fn get_mut(&mut self) -> &mut T {
         self.dirty = true;

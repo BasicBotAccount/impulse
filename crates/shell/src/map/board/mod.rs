@@ -7,6 +7,7 @@ mod icons;
 mod listing;
 mod marks;
 mod media;
+mod merge;
 mod packs;
 mod spot;
 mod teleport;
@@ -126,6 +127,8 @@ pub struct Board {
     every: Duration,
     // Off for the minimap's board: the user's state of a map is written by the board they change it on.
     saves: bool,
+    // Counts the changes made to the state: `Maps` tells sync from it that something is new to send.
+    edits: u64,
     // A pack is on its way in.
     packing: bool,
     // COMPARE ON MAP, and what WITH PACKS marks.
@@ -186,6 +189,7 @@ impl Board {
             open: false,
             every,
             saves,
+            edits: 0,
             packing: false,
             compare: None,
             changed: None,
@@ -319,7 +323,12 @@ impl Board {
     }
 
     fn saved_mut(&mut self) -> &mut Saved {
+        self.edits += 1;
         Rc::make_mut(&mut self.saved)
+    }
+
+    pub fn edits(&self) -> u64 {
+        self.edits
     }
 
     /// The stage's camera (center and span, turn), kept with the map at the next save.

@@ -41,6 +41,8 @@ struct Store {
     /// The refresh token is refused.
     revoked: bool,
     full: bool,
+    /// The id token names no address (the user unticked the permission).
+    no_address: bool,
     /// The next calls answered 429.
     busy: u32,
     calls: Vec<String>,
@@ -66,7 +68,8 @@ fn token(store: &Store, request: &Request) -> Response {
     if !agreed {
         return Response::json(400, &json!({ "error": "invalid_grant" }));
     }
-    let id_token = format!("h.{}.s", URL_SAFE_NO_PAD.encode(json!({ "email": EMAIL }).to_string()));
+    let claims = if store.no_address { json!({}) } else { json!({ "email": EMAIL }) };
+    let id_token = format!("h.{}.s", URL_SAFE_NO_PAD.encode(claims.to_string()));
     Response::json(
         200,
         &json!({
@@ -208,6 +211,17 @@ fn the_browsers_answer_signs_in_and_the_sign_in_stays_sealed_between_runs() {
     block_on(next_run.sign_out());
     assert!(next_run.account().is_none() && !rig.file.exists());
     assert_eq!(rig.calls("POST /revoke"), 1);
+}
+
+#[test]
+fn a_sign_in_that_names_no_address_keeps_nothing() {
+    let rig = Rig::new("noaddress", false);
+    rig.store.lock().unwrap().no_address = true;
+    let consent = rig.drive.sign_in().unwrap();
+    let browser = browse(&consent.url, &["/?code=the-code&state={state}"]);
+    assert_eq!(block_on(consent.done).unwrap_err().kind, FailureKind::Refused);
+    browser.join().unwrap();
+    assert!(rig.drive.account().is_none() && !rig.file.exists());
 }
 
 #[test]
