@@ -170,10 +170,9 @@ impl SettingsView {
             })
             .ok();
         })
-        .vertical()
+        .compact()
         .badge(plugins, alpha.clone(), badge(alpha, Role::Warning, cx));
-        let tk = tokens(cx);
-        div().w(px(168.)).flex_none().py(tk.u(2.)).border_r_1().border_color(tk.color.stroke_1).child(strip)
+        div().flex_none().px(tokens(cx).u(2.)).child(strip)
     }
 
     fn app(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -217,8 +216,8 @@ impl SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().flex().items_stretch().min_h(px(300.)).child(self.tabs(cx)).child(
-            div().id("settings-page").flex_1().min_w_0().overflow_y_scrollbar().child(match self.tab {
+        div().flex().flex_col().min_h(px(300.)).child(self.tabs(cx)).child(
+            div().id("settings-page").flex_1().min_h_0().overflow_y_scrollbar().child(match self.tab {
                 Tab::Appearance => self.appearance(cx).into_any_element(),
                 Tab::Overlay => self.tabs.overlay.clone().into_any_element(),
                 Tab::Hotkeys => self.tabs.hotkeys.clone().into_any_element(),
