@@ -1,6 +1,6 @@
 ---
 paths:
-  - "crates/{keyhook,topmost,tray,video,sound,capture,firewall,journal,disk,fetch,pe,updater}/**"
+  - "crates/{keyhook,topmost,tray,video,sound,capture,firewall,journal,disk,drive,fetch,pe,updater}/**"
 ---
 
 # Platform leaves
@@ -35,6 +35,14 @@ Small Windows and I/O crates with no dependency on our other crates but `model` 
 ## disk
 - `replace` writes every app file (a temp file named from `TEMP`, then a rename). `rename` retries briefly past an antivirus lock, for the update's swap. `stage` for a file written as a stream (`Staged::publish`, removed if dropped).
 - `Stored<T>`: missing means the defaults, not JSON moves aside, an object carries `VERSION` and one of another version is never written. `get_mut` marks it dirty and `flush` saves; `try_edit` publishes only what saved. The default has no file and never saves.
+- `seal`/`unseal`: DPAPI for this Windows user (a stored token or sign-in); None when Windows refuses or the bytes are another user's.
+
+## drive
+- `Drive` is `model::Cloud` and `CloudAccount` over the user's Drive `appDataFolder` (scope `drive.appdata` and `openid email` for the address; no file of theirs is in reach). Depends on `model` and `disk` only; `shell` never names it, `app` composes it.
+- `sign_in` gives the consent page and the wait; the UI opens the page. The browser answers on `127.0.0.1:<port>` (PKCE and a `state`; a request with another `state`, a favicon, is passed over); dropping the wait ends it. A permission the user unticked is `Refused`. The client id is public; `CLIENT_SECRET` stays None until Google's token call asks for one.
+- Only the refresh token is kept, sealed with `disk::seal` (this Windows user only); the access token lives in memory and is renewed one call at a time. A 401 renews once; a refused refresh (`invalid_grant`) forgets the sign-in; busy answers (429, 5xx, a rate-limit 403) are retried after `Service::retry_ms`; `storageQuotaExceeded` is `Full`; a call that did not get through is `Offline`.
+- Uploads are resumable, one PUT of the whole body; the session address is used only on the upload host. A `put` over an object that is gone makes a new one. An error's detail is the status and Google's reason code, never a body.
+- Tests run on a server of their own (`fake.rs`) through `Service`; the real endpoints are `Service::google()`.
 
 ## fetch
 - `get(url, etag)`: blocking GET for public CDNs only; the WeMod API goes through `wand`'s bridge. https only (plain http to this machine for a test feed, never after an https hop). Body capped at `MAX_BODY` (64 MiB), left unread on a 304 (GitHub's names an encoding with no body) and on a 4xx or 5xx. Fails on a 30 s stall, never on the whole time. An error names the host, never the URL. A socket Windows refuses (WSAEACCES, 10013: a firewall's or antivirus's block) reports `Trouble::NetworkBlocked`. `name_as(domain, agent)` sets a domain's User-Agent once.

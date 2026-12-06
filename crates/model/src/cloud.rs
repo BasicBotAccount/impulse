@@ -27,3 +27,22 @@ pub trait Cloud: Send + Sync {
 
     fn delete(&self, handle: &str) -> BoxFuture<'static, Result<(), Failure>>;
 }
+
+/// The page the user agrees on, and the wait for their answer.
+pub struct Consent {
+    /// To open in a browser.
+    pub url: String,
+    /// The signed-in account's address once the user agreed; an error if they refused or the wait ran out. Dropping it stops the wait.
+    pub done: BoxFuture<'static, Result<String, Failure>>,
+}
+
+/// Who is signed in to the `Cloud`.
+pub trait CloudAccount: Send + Sync {
+    /// The address of the signed-in account; None when nobody is.
+    fn account(&self) -> Option<String>;
+
+    fn sign_in(&self) -> Result<Consent, Failure>;
+
+    /// Forgets the sign-in here and takes the permission back where the store allows it.
+    fn sign_out(&self) -> BoxFuture<'static, ()>;
+}

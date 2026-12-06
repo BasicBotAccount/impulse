@@ -1,5 +1,6 @@
 //! Files the app keeps between runs.
 
+mod seal;
 mod stored;
 
 use std::{
@@ -14,6 +15,7 @@ use std::{
 
 use anyhow::{Context, Result};
 
+pub use seal::{seal, unseal};
 pub use stored::{Stored, VERSION, read, write_json, write_versioned};
 
 /// How `replace`'s temporary files start: a folder sweep leaves them alone.
