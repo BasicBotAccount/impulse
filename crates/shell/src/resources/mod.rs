@@ -22,7 +22,7 @@ use client::{
     storage::{Paths, Stored},
 };
 
-pub use view::{ResourcesView, sized};
+pub use view::{ResourcesView, entry, sized};
 
 const SWEEP_EVERY: Duration = Duration::from_secs(600);
 

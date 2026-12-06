@@ -55,6 +55,11 @@ impl Cloud for Drive {
         let (inner, handle) = (self.0.clone(), handle.to_owned());
         unblock(move || inner.delete(&handle)).boxed()
     }
+
+    fn quota(&self) -> BoxFuture<'static, Result<Option<u64>, Failure>> {
+        let inner = self.0.clone();
+        unblock(move || inner.quota()).boxed()
+    }
 }
 
 impl CloudAccount for Drive {

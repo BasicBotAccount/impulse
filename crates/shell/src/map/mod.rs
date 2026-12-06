@@ -111,12 +111,13 @@ pub struct MapView {
 }
 
 impl MapView {
-    /// `pin_caps`: PIN HERE's and WITH A SHOT's hotkey caps, for `⋯`.
+    /// `pin_caps`: PIN HERE's and WITH A SHOT's hotkey caps, for `⋯`; `beside`: what stands by the stage's readout.
     pub fn new(
         maps: Entity<Maps>,
         library: &Entity<Library>,
         paths: &Paths,
         pin_caps: [AnyView; 2],
+        beside: AnyView,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -156,7 +157,7 @@ impl MapView {
         let focus = cx.focus_handle();
         let more = cx.new(|cx| More::new(maps.clone(), pin_caps, focus.clone(), window, cx));
         cx.subscribe(&more, |_, _, _: &TourAsked, cx| cx.emit(MapEvent::Tour)).detach();
-        let stage = cx.new(|cx| Stage::new(board.clone(), Media::Tiles.dir(paths), more.clone(), cx));
+        let stage = cx.new(|cx| Stage::new(board.clone(), Media::Tiles.dir(paths), more.clone(), beside, cx));
         cx.subscribe_in(&maps, window, |view, _, event: &MapsEvent, window, cx| match event {
             MapsEvent::Retile => view.stage.update(cx, |stage, cx| stage.retile(cx)),
             MapsEvent::PinWithShot | MapsEvent::Teleported { .. } | MapsEvent::Found(_) | MapsEvent::Pinned { .. } | MapsEvent::Edited => {}
@@ -234,6 +235,7 @@ impl MapView {
     pub fn set_docked(&mut self, docked: bool, cx: &mut Context<Self>) {
         self.docked = docked;
         self.more.update(cx, |more, cx| more.set_docked(docked, cx));
+        self.stage.update(cx, |stage, cx| stage.set_docked(docked, cx));
         cx.notify();
     }
 

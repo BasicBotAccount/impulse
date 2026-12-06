@@ -9,7 +9,7 @@ What the UI, a run and the sources share, in no source's terms: data and traits,
 
 ## Surface
 - `Source` (`id`, `texts`, `bundled`, `name`) and its capabilities, each implemented only where the source has it: `Accounts` (`sign_in`, `form`, `log_in`), `Games`, `Trainers`, `Maps`, `AccountMaps`, `Titles`, `Downloads`, `Folders`, `Caches`, `Overlays`, `Setup` (`parts`, `check`, `get`; a get dropped before `Installing` keeps nothing). `Snapshot` and `SignIn` (`Failed` carries the `Failure`) are their answers.
-- `Cloud` (`list`, `get`, `put`, `delete` over `Object`s of a name that is not unique, told apart by `handle`): the user's own store beyond this PC; not a `Source`. It fails as `Offline`, `SignedOut`, `Full` or `Internal`. `CloudAccount` (`account`, `sign_in` giving the page to open and the wait for the answer, `sign_out`) says who is signed in; the UI opens the page.
+- `Cloud` (`list`, `get`, `put`, `delete` over `Object`s of a name that is not unique, told apart by `handle`; `quota`, what the account may hold): the user's own store beyond this PC; not a `Source`. It fails as `Offline`, `SignedOut`, `Full` or `Internal`. `CloudAccount` (`account`, `sign_in` giving the page to open and the wait for the answer, `sign_out`) says who is signed in; the UI opens the page.
 - `trouble`: a known cause the user fixes on their PC (`Trouble`), `report`ed where it shows, once per run; `heard` gives them to the one listener, the shell's.
 - `SourceId`, `Ref` (`source:id`; only `Ref` splits one), `StoreId` (`<store>:<id>`; the one place that splits one), `Text`, `Locale` (BCP 47), `Failure`.
 - `Game`, `Offer`, `Installation`, `Process`, `Target`, `Rule`, `Rival`, `Chord`: games, installs, the game's process and how a trainer names it.

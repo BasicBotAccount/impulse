@@ -105,6 +105,7 @@ fn respond(store: &mut Store, request: &Request, base: &str) -> Response {
             }
             Response::json(200, &body)
         }
+        "GET" if request.path() == "/drive/v3/about" => Response::json(200, &json!({ "storageQuota": { "limit": "16106127360" } })),
         "GET" if let Some(id) = rest("/drive/v3/files/") => {
             store.files.iter().find(|file| file.0 == id).map_or_else(missing, |file| Response::bytes(file.2.clone()))
         }
@@ -254,6 +255,7 @@ fn objects_list_across_pages_and_are_read_replaced_and_deleted() {
     assert_eq!(block_on(rig.drive.list()).unwrap().len(), 2);
     assert_eq!(put("gone.json", b"x", Some("missing")).name, "gone.json", "an object that is gone is made again");
     assert_eq!(block_on(rig.drive.get("missing")).unwrap_err().kind, FailureKind::NotFound);
+    assert_eq!(block_on(rig.drive.quota()).unwrap(), Some(15 << 30));
 }
 
 #[test]

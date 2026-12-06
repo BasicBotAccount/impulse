@@ -1,6 +1,7 @@
 //! Keeping the user's maps the same on their PCs through a store (their Google Drive): the account, when a round runs
 //! and how it went. A round merges into the maps through `Maps::merge`; this slice knows no board.
 
+mod chip;
 mod choices;
 mod view;
 
@@ -13,15 +14,21 @@ use blocking::unblock;
 use client::{
     map::state,
     storage::{Paths, Stored},
-    sync::{self, Cursor, Report},
+    sync::{self, Cursor, Report, Step},
 };
 use gpui_kit::{Context, Entity, Task};
+use i18n::Key;
 use model::{Cloud, CloudAccount, Consent, Failure, FailureKind, Ref};
 
-pub use self::{choices::Choices, view::SyncView};
+pub use self::{
+    chip::{OpenSync, SyncChip},
+    choices::Choices,
+    view::SyncView,
+};
 use crate::{
     map::{Maps, MapsEvent},
     settings::Settings,
+    ui::key,
 };
 
 /// After the app starts, and after a change of the maps: long enough to gather a burst of them into one round.
@@ -39,6 +46,8 @@ pub enum Status {
     Waiting,
     Syncing,
     Synced,
+    /// No round has ended well yet in this run: what the maps hold may not be sent.
+    Unchecked,
     /// Rounds go on when the network is back.
     Offline,
     /// Google no longer accepts the sign-in.
@@ -46,6 +55,22 @@ pub enum Status {
     /// The store has no room: nothing goes on until it has.
     Full,
     Failed,
+}
+
+impl Status {
+    /// Its name on the tab and the chip; none where neither shows one.
+    fn caption(self) -> Option<Key> {
+        Some(match self {
+            Self::Off | Self::Waiting => return None,
+            Self::Syncing => key::SYNC_STATE_SYNCING,
+            Self::Synced => key::SYNC_STATE_SYNCED,
+            Self::Unchecked => key::SYNC_STATE_UNCHECKED,
+            Self::Offline => key::SYNC_STATE_OFFLINE,
+            Self::SignedOut => key::SYNC_STATE_SIGNED_OUT,
+            Self::Full => key::SYNC_STATE_FULL,
+            Self::Failed => key::SYNC_STATE_FAILED,
+        })
+    }
 }
 
 /// How the last round went: what is known of the store, apart from whether one runs.
@@ -79,6 +104,12 @@ pub struct Syncer {
     refused: Option<FailureKind>,
     health: Health,
     running: bool,
+    /// Where the round that runs is, once it has listed the store.
+    progress: Option<Step>,
+    /// When a round last ended well, and what the store held of the maps' documents then.
+    last: Option<(Instant, u64)>,
+    /// What the account may hold, once the store told (none inside: no limit).
+    quota: Option<Option<u64>>,
     /// A timer fired while a round ran: the round that ends is followed by another soon.
     again: bool,
     /// The cursor, out of here while a round has it.
@@ -90,6 +121,7 @@ pub struct Syncer {
     blocked: Option<Instant>,
     failures: u32,
     _round: Task<()>,
+    _quota: Task<()>,
     _consent: Task<()>,
     _timer: Task<()>,
 }
@@ -130,6 +162,9 @@ impl Syncer {
             refused: None,
             health: Health::Fine,
             running: false,
+            progress: None,
+            last: None,
+            quota: None,
             again: false,
             cursor: None,
             era: 0,
@@ -137,6 +172,7 @@ impl Syncer {
             blocked: None,
             failures: 0,
             _round: Task::ready(()),
+            _quota: Task::ready(()),
             _consent: Task::ready(()),
             _timer: Task::ready(()),
         };
@@ -160,11 +196,37 @@ impl Syncer {
         self.refused
     }
 
+    /// Where the round that runs is: none while it still asks the store what it holds.
+    pub fn progress(&self) -> Option<Step> {
+        self.progress
+    }
+
+    /// How long ago a round last ended well, in this run.
+    pub fn age(&self) -> Option<Duration> {
+        self.last.map(|(at, _)| at.elapsed())
+    }
+
+    /// What the store holds of the maps' documents as the last good round left it; none before one.
+    pub fn stored(&self) -> Option<u64> {
+        self.last.map(|(_, bytes)| bytes)
+    }
+
+    /// What the account may hold; none when unknown or unlimited.
+    pub fn quota(&self) -> Option<u64> {
+        self.quota.flatten()
+    }
+
+    /// The sign-in stands and Google accepts it: what shows beside the maps and in Resources is about the store.
+    pub fn connected(&self) -> bool {
+        self.email.is_some() && self.health != Health::SignedOut
+    }
+
     pub fn status(&self) -> Status {
         match (&self.email, self.consent.is_some(), self.running, self.health) {
             (_, true, ..) => Status::Waiting,
             (None, ..) => Status::Off,
             (_, _, true, _) => Status::Syncing,
+            (_, _, _, Health::Fine) if self.last.is_none() => Status::Unchecked,
             (_, _, _, Health::Fine) => Status::Synced,
             (_, _, _, Health::Offline) => Status::Offline,
             (_, _, _, Health::SignedOut) => Status::SignedOut,
@@ -226,7 +288,8 @@ impl Syncer {
 
     /// Everything of the sign-in that was: its round, its schedule, its pauses.
     fn retire(&mut self) {
-        (self.era, self.running, self.again) = (self.era + 1, false, false);
+        (self.era, self.running, self.again, self.progress, self.last) = (self.era + 1, false, false, None, None);
+        (self.quota, self._quota) = (None, Task::ready(()));
         (self.due, self.blocked, self.failures, self.health, self.refused) = (None, None, 0, Health::Fine, None);
         (self._round, self._timer) = (Task::ready(()), Task::ready(()));
     }
@@ -285,12 +348,17 @@ impl Syncer {
 
     fn run(&mut self, cx: &mut Context<Self>) {
         let Some(email) = self.email.clone().filter(|_| !self.running) else { return };
-        (self.running, self.due, self._timer) = (true, None, Task::ready(()));
+        (self.running, self.progress, self.due, self._timer) = (true, None, None, Task::ready(()));
         let mut cursor = self.cursor.take().unwrap_or_else(|| Cursor::open(&self.paths, &email));
         let (store, maps, paths, era) = (self.store.clone(), self.maps.downgrade(), self.paths.clone(), self.era);
         self._round = cx.spawn(async move |sync, cx| {
             let local: Vec<Ref> = unblock(move || state::known(&paths)).await.into_iter().map(|known| known.id).collect();
-            let outcome = sync::cycle(&*store, &mut cursor, &local, async |id, replicas| {
+            let outcome = sync::cycle(&*store, &mut cursor, &local, async |id, replicas, step| {
+                sync.update(cx, |sync, cx| {
+                    sync.progress = Some(step);
+                    cx.notify();
+                })
+                .ok();
                 maps.update(cx, |maps, cx| maps.merge(id, replicas, cx))?.await
             })
             .await;
@@ -304,16 +372,18 @@ impl Syncer {
         if era != self.era {
             return;
         }
-        (self.cursor, self.running) = (Some(cursor), false);
+        (self.cursor, self.running, self.progress) = (Some(cursor), false, None);
         let again = std::mem::take(&mut self.again);
         // A map that failed to merge or save is not synced, whatever the rest did: it is tried again soon.
         let outcome = outcome.map(|report| {
             log::debug!("sync round: {report:?}");
-            report.failed
+            (report.failed, report.stored)
         });
         match outcome {
-            Ok(0) => {
+            Ok((0, stored)) => {
                 (self.health, self.failures, self.blocked) = (Health::Fine, 0, None);
+                self.last = Some((Instant::now(), stored));
+                self.ask_quota(cx);
                 self.arm(if again { Duration::from_secs(2) } else { EVERY }, cx);
             }
             Ok(_) => self.paused(Health::Failed, Duration::from_secs(120), cx),
@@ -334,6 +404,23 @@ impl Syncer {
             }
         }
         cx.notify();
+    }
+
+    /// A word of the tab's only, asked apart from the round so a slow answer holds nothing back. Unanswered, it is
+    /// asked again after the next good round.
+    fn ask_quota(&mut self, cx: &mut Context<Self>) {
+        if self.quota.is_some() {
+            return;
+        }
+        let store = self.store.clone();
+        self._quota = cx.spawn(async move |sync, cx| {
+            let Ok(quota) = store.quota().await else { return };
+            sync.update(cx, |sync, cx| {
+                sync.quota = Some(quota);
+                cx.notify();
+            })
+            .ok();
+        });
     }
 
     /// The round did not end well: the next waits at least `pause`, whatever else asks for one sooner.

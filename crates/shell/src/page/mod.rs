@@ -43,7 +43,7 @@ use crate::{
     setup::Setup,
     sounds::{Cues, SoundsView},
     sources::Sources,
-    sync::{CloudSync, SyncView, Syncer},
+    sync::{CloudSync, OpenSync, SyncChip, SyncView, Syncer},
     systray::TrayIcon,
     trainer::{TrainerEvent, Trainers},
     update::{UpdatePanel, Updates},
@@ -161,7 +161,8 @@ impl Page {
         let hotkeys = cx.new(|cx| Hotkeys::new(&paths, &library, trainers.clone(), runs.clone(), input, window, cx));
         cx.observe(&hotkeys, |_, _, cx| cx.notify()).detach();
         let pin_caps = pin_caps(&layer, &hotkeys, &trainers, cx);
-        let map = cx.new(|cx| MapView::new(maps.clone(), &library, &paths, pin_caps, window, cx));
+        let chip = cx.new(|cx| SyncChip::new(sync.clone(), cx));
+        let map = cx.new(|cx| MapView::new(maps.clone(), &library, &paths, pin_caps, chip.clone().into(), window, cx));
         cx.subscribe_in(&map, window, |page, map, event: &MapEvent, window, cx| match event {
             MapEvent::Up => page.help.update(cx, |help, cx| help.map_tour(false, window, cx)),
             MapEvent::Tour => page.help.update(cx, |help, cx| help.map_tour(true, window, cx)),
@@ -179,17 +180,21 @@ impl Page {
         let update_notice = cx.new(|cx| UpdateNotice::new(updates.clone(), signed_out.clone(), window, cx));
         trouble_notice::listen(window, cx);
         let update_panel = cx.new(|cx| UpdatePanel::new(updates.clone(), settings.clone(), cx));
+        let resources_view = cx.new(|cx| ResourcesView::new(resources.clone(), hotkeys.clone(), sync.clone(), cx));
         let tabs = Tabs {
             overlay: cx.new(|cx| OverlaySettings::new(layer.clone(), hotkeys.clone(), trainers.clone(), settings.clone(), cx)).into(),
             hotkeys: cx.new(|cx| HotkeySettings::new(hotkeys.clone(), cx)).into(),
             sounds: cx.new(|cx| SoundsView::new(settings.clone(), cues.clone(), cx)).into(),
-            resources: cx.new(|cx| ResourcesView::new(resources.clone(), hotkeys.clone(), cx)).into(),
+            resources: resources_view.clone().into(),
             sync: cx.new(|cx| SyncView::new(sync, cx)).into(),
             plugins: cx.new(|cx| PluginsView::new(plugins.clone(), window, cx)).into(),
             about: cx.new(|_| AboutView::new(update_panel.into())).into(),
         };
         let open_setup = move |window: &mut Window, cx: &mut App| setup_notice.update(cx, |notice, cx| notice.open(window, cx));
         let settings_view = cx.new(|cx| SettingsView::new(settings.clone(), folders, tabs, open_setup, window, cx));
+        // The sync's chip beside the map, and the Resources row that names it, lead to its tab.
+        cx.subscribe_in(&chip, window, |page, _, _: &OpenSync, window, cx| page.open_sync(window, cx)).detach();
+        cx.subscribe_in(&resources_view, window, |page, _, _: &OpenSync, window, cx| page.open_sync(window, cx)).detach();
         let remote_view = serve.map(|serve| {
             let owners = (library.clone(), trainers.clone(), runs.clone());
             let remote = cx.new(|cx| Remote::new(serve, settings.clone(), owners, &paths, cx));
@@ -302,6 +307,13 @@ impl Page {
             _hosted: hosted,
             _cues: cues,
             _sources: sources,
+        }
+    }
+
+    /// Settings on its SYNC tab; not over a game, where a dialog of the window would hide behind it.
+    fn open_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.layer.read(cx).is_over() {
+            self.settings_view.update(cx, |view, cx| view.open_sync(window, cx));
         }
     }
 

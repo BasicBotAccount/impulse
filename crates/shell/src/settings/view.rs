@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    AnyView, App, Context, Div, Entity, EventEmitter, IntoElement, Render, SharedString, Window,
+    AnyElement, AnyView, App, Context, Div, Entity, EventEmitter, IntoElement, Render, SharedString, Window,
     component::{h_flex, input::InputState, scroll::ScrollableElement},
     div,
     prelude::*,
@@ -153,6 +153,13 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// Opens Settings on the SYNC tab.
+    pub fn open_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab = Tab::Sync;
+        self.open(window, cx);
+        cx.notify();
+    }
+
     pub fn close(&self, window: &mut Window, cx: &mut App) {
         self.dialog.close(window, cx);
     }
@@ -237,16 +244,29 @@ impl Render for SettingsView {
 
 /// A setting's name over what it does (none: no line).
 pub fn label(title: impl Into<SharedString>, about: impl Into<SharedString>, cx: &App) -> Div {
-    described(title, about.into(), None, false, cx)
+    described(title, about.into(), None, false, None, cx)
+}
+
+/// A `label` with a mark after the name: a tag for what the setting's value is in.
+pub fn label_after(title: impl Into<SharedString>, about: impl Into<SharedString>, after: Option<AnyElement>, cx: &App) -> Div {
+    described(title, about.into(), None, false, after, cx)
 }
 
 /// `note`: a yellow (i) after the name, the text in its tip.
 /// `cut`: the hint stays on one line, cut where the box ends, its whole in a tip.
-fn described(title: impl Into<SharedString>, about: SharedString, note: Option<SharedString>, cut: bool, cx: &App) -> Div {
+/// `after`: a mark of the caller's after the name and the note.
+fn described(
+    title: impl Into<SharedString>,
+    about: SharedString,
+    note: Option<SharedString>,
+    cut: bool,
+    after: Option<AnyElement>,
+    cx: &App,
+) -> Div {
     let tk = tokens(cx);
     // Ids of their own: a tab's rows share one id scope, and a tip is keyed by its id.
     let note = note.map(|note| div().id(note.clone()).child(icon(Icon::Info.path(), 13., tk.color.warning.ink)).tip(tip(note)));
-    let label = div().flex().flex_col().child(h_flex().gap(tk.u(1.5)).child(name(title, cx)).children(note));
+    let label = div().flex().flex_col().child(h_flex().gap(tk.u(1.5)).child(name(title, cx)).children(note).children(after));
     if about.is_empty() {
         return label;
     }
@@ -279,5 +299,5 @@ pub fn noted(title: impl Into<SharedString>, about: impl Into<SharedString>, not
         .gap(tk.u(4.))
         .border_b_1()
         .border_color(tk.color.stroke_1)
-        .child(described(title, about, note, true, cx).flex_1().min_w_0())
+        .child(described(title, about, note, true, None, cx).flex_1().min_w_0())
 }

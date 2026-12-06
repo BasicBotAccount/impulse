@@ -26,6 +26,9 @@ pub trait Cloud: Send + Sync {
     fn put(&self, name: &str, bytes: Vec<u8>, replace: Option<&str>) -> BoxFuture<'static, Result<Object, Failure>>;
 
     fn delete(&self, handle: &str) -> BoxFuture<'static, Result<(), Failure>>;
+
+    /// The bytes the user's account may hold, theirs and ours together; None when nothing limits it.
+    fn quota(&self) -> BoxFuture<'static, Result<Option<u64>, Failure>>;
 }
 
 /// The page the user agrees on, and the wait for their answer.

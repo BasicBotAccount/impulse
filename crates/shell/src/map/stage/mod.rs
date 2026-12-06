@@ -26,8 +26,8 @@ use std::{ops::RangeInclusive, path::PathBuf, rc::Rc, sync::Arc, time::Instant};
 
 use client::map::player::Marker as PlayerLook;
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, Entity, FocusHandle, Font, FontWeight, HitboxBehavior, Hsla, IntoElement, MouseButton, Pixels,
-    Render, RenderImage, SharedString, Task, Window, canvas, div, prelude::*, px, rgb,
+    AnyElement, AnyView, App, Bounds, Context, Entity, FocusHandle, Font, FontWeight, HitboxBehavior, Hsla, IntoElement, MouseButton,
+    Pixels, Render, RenderImage, SharedString, Task, Window, canvas, div, prelude::*, px, rgb,
 };
 use model::{Map, Point};
 use rustc_hash::FxHashMap as HashMap;
@@ -161,6 +161,10 @@ pub struct Stage {
     menu: Menu,
     // The `⋯` menu's body; the minimap has none.
     more: Option<Entity<More>>,
+    // What stands beside the readout, given from above (the sync's state); the minimap has none.
+    beside: Option<AnyView>,
+    // In the HUD's dock, where `beside` leads nowhere.
+    docked: bool,
     // The corner's buttons and menus.
     corner_focus: FocusHandle,
     spot_focus: FocusHandle,
@@ -174,8 +178,8 @@ pub struct Stage {
 }
 
 impl Stage {
-    pub fn new(board: Entity<Board>, tile_dir: PathBuf, more: Entity<More>, cx: &mut Context<Self>) -> Self {
-        Self { more: Some(more), ..Self::with(board, tile_dir, None, cx) }
+    pub fn new(board: Entity<Board>, tile_dir: PathBuf, more: Entity<More>, beside: AnyView, cx: &mut Context<Self>) -> Self {
+        Self { more: Some(more), beside: Some(beside), ..Self::with(board, tile_dir, None, cx) }
     }
 
     pub fn mini(live: Entity<LiveMap>, cx: &mut Context<Self>) -> Self {
@@ -257,6 +261,8 @@ impl Stage {
             drag: None,
             menu: Menu::Closed,
             more: None,
+            beside: None,
+            docked: false,
             corner_focus: cx.focus_handle(),
             spot_focus: cx.focus_handle(),
             follow: false,
@@ -265,6 +271,11 @@ impl Stage {
             focus: cx.focus_handle(),
             _chip: Task::ready(()),
         }
+    }
+
+    pub fn set_docked(&mut self, docked: bool, cx: &mut Context<Self>) {
+        self.docked = docked;
+        cx.notify();
     }
 
     pub fn take_focus(&self, window: &mut Window, cx: &mut App) {

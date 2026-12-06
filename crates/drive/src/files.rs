@@ -30,6 +30,18 @@ struct Listing {
     next: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct About {
+    #[serde(default, rename = "storageQuota")]
+    quota: Quota,
+}
+
+#[derive(Default, Deserialize)]
+struct Quota {
+    /// Written as text; absent when the account has no limit.
+    limit: Option<String>,
+}
+
 impl From<File> for Object {
     fn from(file: File) -> Self {
         Self { handle: file.id, name: file.name, size: file.size.and_then(|size| size.parse().ok()).unwrap_or(0), checksum: file.md5 }
@@ -93,6 +105,13 @@ impl Inner {
             Some(location) if self.service.is_upload(&location) => Ok(location),
             _ => Err(failed(FailureKind::Internal, "Drive gave no upload address of its own")),
         }
+    }
+
+    pub fn quota(&self) -> Result<Option<u64>, Failure> {
+        let url = self.service.api_url(&["about"], &[("fields", "storageQuota(limit)")]);
+        let reply = self.call(self.epoch(), |agent, token| agent.get(&url).header("Authorization", bearer(token)).call())?;
+        let about: About = serde_json::from_slice(&reply.body).or_else(unread)?;
+        Ok(about.quota.limit.and_then(|limit| limit.parse().ok()))
     }
 
     /// An object already gone is deleted.

@@ -206,6 +206,7 @@ impl Stage {
             .when_some(board.note.as_ref(), |strip, failure| {
                 strip.child(chip(Text::Meta, failed(cx, key::TELEPORT_FAILED, failure), tk.color.warning.ink, tk.color.warning.edge))
             })
+            .children(self.beside.clone().filter(|_| !self.docked))
     }
 }
 

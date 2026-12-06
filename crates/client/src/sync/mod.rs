@@ -38,6 +38,15 @@ pub struct Report {
     pub damaged: usize,
     /// Maps whose merge failed here; the round went on.
     pub failed: usize,
+    /// What the store holds of the maps' documents, in bytes, as this round leaves it.
+    pub stored: u64,
+}
+
+/// Where a round is: the map it is at, of those it goes through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Step {
+    pub done: usize,
+    pub of: usize,
 }
 
 /// A map's name in the store: the same on every PC, whatever the folder is called.
@@ -66,28 +75,30 @@ struct Pulled {
     own_newer: bool,
 }
 
-/// One round: every document of every map here or in the store, merged by `merge` (given the map and the documents new
-/// since the last round, it answers what this PC then holds of it), and this PC's own written when it changed. `local`
-/// names the maps this PC has something of. A store that cannot be reached ends the round.
+/// One round: every document of every map here or in the store, merged by `merge` (given the map, the documents new
+/// since the last round and where the round is, it answers what this PC then holds of it), and this PC's own written when
+/// it changed. `local` names the maps this PC has something of. A store that cannot be reached ends the round.
 pub async fn cycle(
     cloud: &dyn Cloud,
     cursor: &mut Stored<Cursor>,
     local: &[Ref],
-    mut merge: impl AsyncFnMut(Ref, Vec<Replica>) -> anyhow::Result<Replica>,
+    mut merge: impl AsyncFnMut(Ref, Vec<Replica>, Step) -> anyhow::Result<Replica>,
 ) -> Result<Report, Failure> {
     let listing = cloud.list().await?;
     let device = cursor.device.clone();
     let mut maps: BTreeMap<String, Option<Ref>> = local.iter().map(|id| (key(id), Some(id.clone()))).collect();
-    for (key, _) in listing.iter().filter_map(|object| parse_name(&object.name)) {
-        maps.entry(key.to_owned()).or_default();
-    }
     let mut report = Report::default();
-    for (key, known) in maps {
+    for (key, object) in listing.iter().filter_map(|object| Some((parse_name(&object.name)?.0, object))) {
+        maps.entry(key.to_owned()).or_default();
+        report.stored += object.size;
+    }
+    let of = maps.len();
+    for (done, (key, known)) in maps.into_iter().enumerate() {
         let Pulled { objects, replicas, own_newer } = pull(cloud, &listing, &key, &device, cursor, &mut report).await?;
         // A map only the store has is named by what it says of itself.
         let Some(id) = known.or_else(|| replicas.iter().find_map(Replica::map)) else { continue };
         let taken = !replicas.is_empty();
-        let ours = match merge(id, replicas).await {
+        let ours = match merge(id, replicas, Step { done, of }).await {
             Ok(ours) => ours,
             Err(e) => {
                 log::warn!("a map's documents not merged: {e:#}");
@@ -99,7 +110,7 @@ pub async fn cycle(
         cursor.edit(|cursor| cursor.seen.extend(objects.into_iter().map(|object| (object.handle, object.checksum))));
         report.merged += usize::from(taken);
         if !own_newer {
-            report.pushed += usize::from(push(cloud, &listing, &key, &device, cursor, &ours).await?);
+            push(cloud, &listing, &key, &device, cursor, &ours, &mut report).await?;
         }
     }
     Ok(report)
@@ -154,7 +165,7 @@ async fn pull(
     Ok(pulled)
 }
 
-/// This PC's document of the map `key`, written unless the store already has these bytes from it. Whether it was.
+/// This PC's document of the map `key`, written unless the store already has these bytes from it.
 async fn push(
     cloud: &dyn Cloud,
     listing: &[Object],
@@ -162,25 +173,30 @@ async fn push(
     device: &str,
     cursor: &mut Stored<Cursor>,
     ours: &Replica,
-) -> Result<bool, Failure> {
+    report: &mut Report,
+) -> Result<(), Failure> {
     let name = object_name(key, device);
     let own: Vec<&Object> = listing.iter().filter(|object| object.name == name).collect();
     let bytes = ours.bytes();
     let digest = hex(&Sha256::digest(&bytes));
     if !own.is_empty() && cursor.pushed.get(key) == Some(&digest) {
-        return Ok(false);
+        return Ok(());
     }
     let written = cloud.put(&name, bytes, own.first().map(|object| object.handle.as_str())).await?;
     // A name made twice, by a write whose answer was lost: their documents were merged, one stays.
+    let mut replaced = own.first().map_or(0, |object| object.size);
     for extra in own.iter().skip(1) {
-        if let Err(e) = cloud.delete(&extra.handle).await {
-            log::warn!("a repeated object of the store not removed: {e}");
+        match cloud.delete(&extra.handle).await {
+            Ok(()) => replaced += extra.size,
+            Err(e) => log::warn!("a repeated object of the store not removed: {e}"),
         }
     }
+    report.pushed += 1;
+    report.stored = report.stored.saturating_sub(replaced) + written.size;
     // What was just written is not read back as another PC's.
     cursor.edit(|cursor| {
         cursor.pushed.insert(key.to_owned(), digest);
-        cursor.seen.insert(written.handle, written.checksum);
+        cursor.seen.insert(written.handle.clone(), written.checksum.clone());
     });
-    Ok(true)
+    Ok(())
 }

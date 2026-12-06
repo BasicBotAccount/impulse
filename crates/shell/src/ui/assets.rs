@@ -86,6 +86,10 @@ icons! {
     Navigation = "navigation",
     Flag = "flag",
     Bell = "bell",
+    Cloud = "cloud",
+    CloudOk = "cloud-ok",
+    CloudOff = "cloud-off",
+    Sync = "sync",
 }
 
 /// Impulse's icons, then the kit's icons for stock components.

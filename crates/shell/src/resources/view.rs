@@ -1,9 +1,8 @@
 //! The RESOURCES tab: what takes how much, each cache's CLEAR, the media limit, the user's own data.
 
 use gpui_kit::{
-    App, Context, Entity, Hsla, IntoElement, Render, SharedString, Window,
+    AnyElement, App, Context, Entity, EventEmitter, IntoElement, Render, SharedString, Window,
     component::{h_flex, v_flex},
-    div,
     prelude::*,
     px,
 };
@@ -11,13 +10,17 @@ use i18n::{Arg, Key};
 use model::{Clear, Ref};
 use tweak_ui::{
     Role, Text, tokens,
-    widgets::{Press, Size, Variant, button, button_with_icon, eyebrow, hint, progress, segmented, text as drawn, title},
+    widgets::{
+        Press, Shade, Size, Variant, badge_outline, button, button_with_icon, collapsible, eyebrow, hint, icon, pressable, progress,
+        segmented, text as drawn, title,
+    },
 };
 
 use super::Resources;
 use crate::{
     hotkeys::Hotkeys,
-    settings::{label, row},
+    settings::{label, label_after, row},
+    sync::{OpenSync, Syncer},
     ui::{
         assets::Icon,
         dialog::ask,
@@ -33,18 +36,25 @@ const LIMITS: [(Key, Option<u64>); 5] = [
     (key::RESOURCES_LIMIT_5G, Some(5 << 30)),
     (key::RESOURCES_LIMIT_NONE, None),
 ];
-const UNITS: [Key; 4] = [key::RESOURCES_BYTES, key::RESOURCES_KILOBYTES, key::RESOURCES_MEGABYTES, key::RESOURCES_GIGABYTES];
+const UNITS: [Key; 5] =
+    [key::RESOURCES_BYTES, key::RESOURCES_KILOBYTES, key::RESOURCES_MEGABYTES, key::RESOURCES_GIGABYTES, key::RESOURCES_TERABYTES];
 
 pub struct ResourcesView {
     resources: Entity<Resources>,
     hotkeys: Entity<Hotkeys>,
+    sync: Entity<Syncer>,
+    /// The maps under "Map progress" are listed.
+    maps_open: bool,
 }
 
+impl EventEmitter<OpenSync> for ResourcesView {}
+
 impl ResourcesView {
-    pub fn new(resources: Entity<Resources>, hotkeys: Entity<Hotkeys>, cx: &mut Context<Self>) -> Self {
+    pub fn new(resources: Entity<Resources>, hotkeys: Entity<Hotkeys>, sync: Entity<Syncer>, cx: &mut Context<Self>) -> Self {
         cx.observe(&resources, |_, _, cx| cx.notify()).detach();
         cx.observe(&hotkeys, |_, _, cx| cx.notify()).detach();
-        Self { resources, hotkeys }
+        cx.observe(&sync, |_, _, cx| cx.notify()).detach();
+        Self { resources, hotkeys, sync, maps_open: false }
     }
 }
 
@@ -66,8 +76,8 @@ impl Render for ResourcesView {
                 .caches
                 .iter()
                 .enumerate()
-                .map(|(index, store)| (share(store.bytes), color(index)))
-                .chain([(share(kept), tk.color.text_4)]),
+                .map(|(index, store)| (share(store.bytes), Shade::Solid(color(index))))
+                .chain([(share(kept), Shade::Hatched(tk.color.text_4))]),
         );
         let summary = v_flex()
             .gap(tk.u(2.5))
@@ -76,6 +86,25 @@ impl Render for ResourcesView {
             .border_color(tk.color.stroke_1)
             .child(row(t(cx, key::RESOURCES_IN_USE), t(cx, key::RESOURCES_IN_USE_HINT), cx).border_b_0().child(title(sized(cx, total), cx)))
             .child(bar);
+        // A quiet row while the sign-in stands and a round has told the store's size: it leads to the SYNC tab.
+        let sync = self.sync.read(cx);
+        let stored = sync.stored().filter(|_| sync.connected());
+        let in_drive = stored.map(|bytes| {
+            // The caption, then a chevron: where it leads.
+            let open = pressable("sync-open", t(cx, key::SETTINGS_SYNC), Variant::Ghost, Role::Neutral, Size::Sm, cx)
+                .child(t(cx, key::SETTINGS_SYNC))
+                .child(icon(Icon::ChevronRight.path(), 12., tk.color.text_3))
+                .on_press(cx.listener(|_, _, _, cx| cx.emit(OpenSync)));
+            h_flex()
+                .min_h(px(40.))
+                .gap(tk.u(3.))
+                .border_b_1()
+                .border_color(tk.color.stroke_1)
+                .child(icon(Icon::CloudOk.path(), 14., tk.color.text_4))
+                .child(drawn(Text::Label, t(cx, key::SYNC_IN_DRIVE), cx).text_color(tk.color.text_2).flex_1().min_w_0())
+                .child(drawn(Text::Code, sized(cx, bytes), cx).text_color(tk.color.text_1))
+                .child(open)
+        });
         let clearing = |id: &'static str, index: usize, caption: Key, ids: Vec<Ref>| {
             button((id, index), t(cx, caption), Variant::Outline, Role::Neutral, Size::Sm, cx)
                 .on_press(cx.listener(move |view, _, _, cx| view.clear(ids.clone(), cx)))
@@ -91,7 +120,8 @@ impl Render for ResourcesView {
                     Some(drawn(Text::Meta, t(cx, key::RESOURCES_CLEARS_ON_RESTART), cx).text_color(tk.color.accent.ink).into_any_element())
                 }
             };
-            entry(Some(color(index)), text(cx, &store.name), text(cx, &store.hint), sized(cx, store.bytes), cx).children(action)
+            entry(Some(Shade::Solid(color(index))), text(cx, &store.name), text(cx, &store.hint), sized(cx, store.bytes), cx)
+                .children(action)
         });
         let clearable: Vec<Ref> = usage
             .caches
@@ -110,6 +140,7 @@ impl Render for ResourcesView {
         let limits = segmented("limit", t(cx, key::RESOURCES_LIMIT), LIMITS.map(|(name, _)| t(cx, name)), current, move |at, _, cx| {
             view.update(cx, |view, cx| view.set_limit(LIMITS[at].1, cx)).ok();
         })
+        .divided()
         .w_full();
         let limit = v_flex()
             .gap(tk.u(2.5))
@@ -138,10 +169,31 @@ impl Render for ResourcesView {
             nested(t(cx, key::RESOURCES_UNUSED), t(cx, key::RESOURCES_UNUSED_HINT), usage.unused).child(clean)
         });
         let listed = !usage.maps.is_empty() || usage.unused > 0;
-        let progress_row = entry(None, t(cx, key::RESOURCES_PROGRESS), t(cx, key::RESOURCES_PROGRESS_HINT), sized(cx, usage.progress), cx)
-            .when(listed, |row| row.border_b_0());
-        let progress_list = listed
-            .then(|| v_flex().ml(tk.u(5.5)).pb(tk.u(0.5)).border_b_1().border_color(tk.color.stroke_1).children(maps).children(unused));
+        // What goes to the store says so, once a round has taken it there: what a clear of another PC's would leave.
+        let synced =
+            stored.map(|_| badge_outline(t(cx, key::RESOURCES_SYNCED), Role::Success, Some(Icon::CloudOk.path()), cx).into_any_element());
+        let hatched = Some(Shade::Hatched(tk.color.text_4));
+        let progress_row =
+            entry_with(hatched, t(cx, key::RESOURCES_PROGRESS), t(cx, key::RESOURCES_PROGRESS_HINT), sized(cx, usage.progress), synced, cx);
+        // With something under it the whole row opens it.
+        let progress_row = if listed {
+            let view = cx.weak_entity();
+            let list = v_flex().ml(tk.u(5.5)).pb(tk.u(0.5)).children(maps).children(unused);
+            collapsible(progress_row.border_b_0())
+                .fold("progress-maps", t(cx, key::RESOURCES_PROGRESS), self.maps_open, move |open, _, cx| {
+                    view.update(cx, |view, cx| {
+                        view.maps_open = open;
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .child(list)
+                .border_b_1()
+                .border_color(tk.color.stroke_1)
+                .into_any_element()
+        } else {
+            progress_row.into_any_element()
+        };
         let hotkeys_row = entry(None, t(cx, key::RESOURCES_HOTKEYS), t(cx, key::RESOURCES_HOTKEYS_HINT), sized(cx, usage.hotkeys), cx)
             .when(self.hotkeys.read(cx).customized(), |row| {
                 row.child(
@@ -162,12 +214,12 @@ impl Render for ResourcesView {
             .border_b_0()
             .child(folder("data-open", key::RESOURCES_OPEN).on_press(move |_, _, cx| cx.open_with_system(&data)));
         body.child(summary)
+            .children(in_drive)
             .children(caches)
             .child(clear_all)
             .child(limit)
             .child(eyebrow(t(cx, key::RESOURCES_KEPT), cx).pt(tk.u(4.5)).pb(tk.u(1.)))
             .child(progress_row)
-            .children(progress_list)
             .child(hotkeys_row)
             .child(logs_row)
             .child(data_row)
@@ -214,16 +266,28 @@ impl ResourcesView {
     }
 }
 
-/// A store's row: its color, name, what it holds and its size; the caller adds the action.
-fn entry(color: Option<Hsla>, name: SharedString, hint: SharedString, size: SharedString, cx: &App) -> gpui_kit::Div {
+/// A store's row: its mark, name, what it holds and its size; the caller adds the action.
+pub fn entry(mark: Option<Shade>, name: SharedString, hint: SharedString, size: SharedString, cx: &App) -> gpui_kit::Div {
+    entry_with(mark, name, hint, size, None, cx)
+}
+
+/// `entry` with a tag after the name.
+fn entry_with(
+    mark: Option<Shade>,
+    name: SharedString,
+    hint: SharedString,
+    size: SharedString,
+    tag: Option<AnyElement>,
+    cx: &App,
+) -> gpui_kit::Div {
     let tk = tokens(cx);
     h_flex()
         .min_h(px(52.))
         .gap(tk.u(3.))
         .border_b_1()
         .border_color(tk.color.stroke_1)
-        .children(color.map(|color| div().size(px(10.)).flex_none().bg(color)))
-        .child(label(name, hint, cx).flex_1().min_w_0())
+        .children(mark.map(|mark| mark.square(10.)))
+        .child(label_after(name, hint, tag, cx).flex_1().min_w_0())
         .child(drawn(Text::Code, size, cx).text_color(tk.color.text_1))
 }
 
@@ -247,10 +311,10 @@ fn size(bytes: u64) -> (String, usize) {
 mod tests {
     #[test]
     fn sizes_read_like_a_file_manager() {
-        let sizes = [0, 900, 1536, 5 << 20, 121 << 20, 3 << 30].map(super::size);
+        let sizes = [0, 900, 1536, 5 << 20, 121 << 20, 3 << 30, 2 << 40].map(super::size);
         assert_eq!(
             sizes.map(|(number, unit)| (number, unit)),
-            [("0", 0), ("900", 0), ("1.5", 1), ("5.0", 2), ("121", 2), ("3.0", 3)].map(|(n, u)| (n.to_owned(), u))
+            [("0", 0), ("900", 0), ("1.5", 1), ("5.0", 2), ("121", 2), ("3.0", 3), ("2.0", 4)].map(|(n, u)| (n.to_owned(), u))
         );
     }
 }

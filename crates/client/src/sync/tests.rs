@@ -70,6 +70,10 @@ impl Cloud for Fake {
         let handle = handle.to_owned();
         self.answer(move |objects| objects.retain(|(object, _)| object.handle != handle))
     }
+
+    fn quota(&self) -> BoxFuture<'static, Result<Option<u64>, Failure>> {
+        self.answer(|_| None)
+    }
 }
 
 /// A PC: its own data folder and cursor.
@@ -77,6 +81,10 @@ struct Pc {
     dir: std::path::PathBuf,
     paths: Paths,
     cursor: Stored<Cursor>,
+    /// What the store held of the documents when the last round ended.
+    stored: u64,
+    /// The steps the last round reported.
+    steps: Vec<Step>,
 }
 
 impl Pc {
@@ -85,14 +93,22 @@ impl Pc {
         let _ = fs::remove_dir_all(&dir);
         let paths = Paths::new(dir.clone());
         let cursor = Cursor::open(&paths, "me");
-        Self { dir, paths, cursor }
+        Self { dir, paths, cursor, stored: 0, steps: Vec::new() }
     }
 
     /// A round over the maps this PC has, merged into its files.
     fn round(&mut self, cloud: &Fake) -> Result<Report, Failure> {
         let paths = self.paths.clone();
         let local: Vec<Ref> = crate::map::state::known(&paths).into_iter().map(|known| known.id).collect();
-        block_on(cycle(cloud, &mut self.cursor, &local, async |id, replicas| merge_files(&paths, &id, &replicas)))
+        let steps = std::cell::RefCell::new(Vec::new());
+        let mut report = block_on(cycle(cloud, &mut self.cursor, &local, async |id, replicas, step| {
+            steps.borrow_mut().push(step);
+            merge_files(&paths, &id, &replicas)
+        }))?;
+        // The sizes are the store's business: the reports are compared without them.
+        self.stored = std::mem::take(&mut report.stored);
+        self.steps = steps.into_inner();
+        Ok(report)
     }
 
     fn state(&self, map: &Ref) -> Saved {
@@ -120,6 +136,9 @@ fn two_pcs_that_take_rounds_end_with_the_same_map_whoever_made_what() {
     saved.flush();
 
     assert_eq!(a.round(&cloud).unwrap(), Report { pushed: 1, ..Report::default() });
+    let held: u64 = block_on(cloud.list()).unwrap().iter().map(|object| object.size).sum();
+    assert!(a.stored > 0 && a.stored == held, "the round says how much the store holds");
+    assert_eq!(a.steps, [Step { done: 0, of: 1 }]);
     // B has nothing of the map: it learns it from the store.
     assert_eq!(b.round(&cloud).unwrap(), Report { merged: 1, pushed: 1, ..Report::default() });
     assert!(b.state(&m).found("p") && b.state(&m).my_pins().any(|pin| pin.name == "Spring"));
