@@ -64,8 +64,7 @@ pub(crate) fn bearer(token: &str) -> String {
 
 impl Inner {
     pub fn open(service: Service, file: PathBuf) -> Self {
-        let saved = session::load(&file);
-        let state = State { saved, ..State::default() };
+        let state = State { saved: disk::read_sealed(&file), ..State::default() };
         Self { service, file, state: Mutex::new(state), renewal: Mutex::new(()), transition: Mutex::new(()) }
     }
 
@@ -203,7 +202,7 @@ impl Inner {
         if cancel.load(Ordering::Relaxed) {
             return Err(failed(FailureKind::Refused, "the sign-in was given up"));
         }
-        session::save(&self.file, &saved).map_err(|e| failed(FailureKind::Internal, format!("{e:#}")))?;
+        disk::write_sealed(&self.file, &saved).map_err(|e| failed(FailureKind::Internal, format!("keep the sign-in: {e:#}")))?;
         let mut state = lock(&self.state);
         state.epoch += 1;
         state.access = Some((tokens.access_token.clone(), Instant::now() + Self::lasts(&tokens)));

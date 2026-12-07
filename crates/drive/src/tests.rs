@@ -19,7 +19,7 @@ use crate::{
     Drive, Service,
     client::bearer,
     http, oauth,
-    session::{self, Saved},
+    session::Saved,
 };
 use fake::{Request, Response, serve};
 
@@ -173,7 +173,7 @@ impl Rig {
         let _ = fs::remove_dir_all(&dir);
         let file = dir.join("drive.session");
         if signed_in {
-            session::save(&file, &Saved { refresh_token: "refresh-token-1".to_owned(), email: EMAIL.to_owned() }).unwrap();
+            disk::write_sealed(&file, &Saved { refresh_token: "refresh-token-1".to_owned(), email: EMAIL.to_owned() }).unwrap();
         }
         Self { drive: Drive::with(service.clone(), file.clone()), store, service, file }
     }

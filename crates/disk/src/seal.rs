@@ -1,18 +1,23 @@
-use std::{ptr, slice};
+//! Files only this Windows user can open: DPAPI, for a stored sign-in or token.
 
+use std::{fs, path::Path, ptr, slice};
+
+use anyhow::{Context, Result};
+use serde::{Serialize, de::DeserializeOwned};
 use windows_sys::Win32::{
     Foundation::LocalFree,
     Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData},
 };
 
-/// `data` encrypted for this Windows user: only their account can open it. None when Windows refuses.
-pub fn seal(data: &[u8]) -> Option<Vec<u8>> {
-    dpapi(data, true)
+/// Writes `value` as JSON encrypted for this Windows user, through `replace`.
+pub fn write_sealed<T: Serialize>(file: &Path, value: &T) -> Result<()> {
+    let sealed = dpapi(&serde_json::to_vec(value)?, true).context("Windows did not encrypt it")?;
+    crate::replace(file, &sealed)
 }
 
-/// What `seal` made, opened; None when it is damaged or another Windows user's.
-pub fn unseal(sealed: &[u8]) -> Option<Vec<u8>> {
-    dpapi(sealed, false)
+/// What `write_sealed` wrote; None when it is missing, damaged or another Windows user's.
+pub fn read_sealed<T: DeserializeOwned>(file: &Path) -> Option<T> {
+    serde_json::from_slice(&dpapi(&fs::read(file).ok()?, false)?).ok()
 }
 
 fn dpapi(data: &[u8], seal: bool) -> Option<Vec<u8>> {
@@ -42,10 +47,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_sealed_text_is_not_readable_and_opens_again() {
-        let sealed = seal(b"secret-token").unwrap();
-        assert!(!sealed.windows(6).any(|window| window == b"secret"));
-        assert_eq!(unseal(&sealed).as_deref(), Some(&b"secret-token"[..]));
-        assert!(unseal(b"not sealed").is_none());
+    fn a_sealed_file_does_not_show_its_text_and_opens_again() {
+        let file = std::env::temp_dir().join(format!("impulse-sealed-{}.dat", std::process::id()));
+        write_sealed(&file, &"secret-token").unwrap();
+        assert!(!fs::read(&file).unwrap().windows(6).any(|window| window == b"secret"));
+        assert_eq!(read_sealed::<String>(&file).as_deref(), Some("secret-token"));
+        fs::write(&file, b"not sealed").unwrap();
+        assert!(read_sealed::<String>(&file).is_none());
+        fs::remove_file(&file).unwrap();
+        assert!(read_sealed::<String>(&file).is_none());
     }
 }

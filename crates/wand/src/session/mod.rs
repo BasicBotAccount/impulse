@@ -1,7 +1,6 @@
 pub mod account;
 mod api;
 mod handoff;
-mod vault;
 
 use std::{
     fmt,
@@ -88,7 +87,7 @@ impl TryFrom<Token> for Session {
 pub async fn connect(t: &Transport, data_dir: PathBuf, refresh: bool) -> Result<(Session, Source)> {
     let stored = {
         let vault = data_dir.join(VAULT);
-        unblock(move || vault::load(&vault)).await
+        unblock(move || disk::read_sealed::<Session>(&vault)).await
     };
     let (session, source) = match stored {
         Some(s) if !refresh && !s.needs_refresh() => return Ok((s, Source::Restored)),
@@ -110,7 +109,7 @@ async fn keep(data_dir: PathBuf, session: Session, source: Source) -> Session {
         if matches!(source, Source::Wand) {
             account::forget(&data_dir);
         }
-        let saved = vault::save(&data_dir.join(VAULT), &session);
+        let saved = disk::write_sealed(&data_dir.join(VAULT), &session);
         (session, saved)
     })
     .await;
