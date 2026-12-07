@@ -15,12 +15,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use url::Url;
 
-use crate::{
-    Drive, Service,
-    client::bearer,
-    http, oauth,
-    session::Saved,
-};
+use crate::{Drive, Service, client::bearer, http, oauth, session::Saved};
 use fake::{Request, Response, serve};
 
 #[path = "fake.rs"]
