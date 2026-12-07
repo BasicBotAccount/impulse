@@ -28,7 +28,7 @@ use self::views::Views;
 pub use self::{
     changes::{Added, Changes},
     erase::kept,
-    gate::{Claim, claim},
+    gate::{Claim, claim, wait},
     ident::{Known, known},
     import::Imported,
     layers::{Category, Face, Group, GroupDiff, Hide, Layers},

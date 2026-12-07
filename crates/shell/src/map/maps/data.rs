@@ -1,17 +1,11 @@
 //! The user's map data on disk, as RESOURCES deletes and tidies it.
 
-use std::time::Duration;
-
 use blocking::unblock;
 use client::map::{state, unused};
 use gpui_kit::{App, Context, Task};
 use model::Ref;
 
 use super::{Maps, MapsEvent};
-
-// How long a delete waits for a merge of the same map, in steps.
-const CLAIM_WAIT: Duration = Duration::from_millis(200);
-const CLAIM_TRIES: u32 = 50;
 
 impl Maps {
     /// Whether a board shows map `id` now, or a live trainer's minimap does: its data is not deleted under it.
@@ -24,16 +18,12 @@ impl Maps {
     /// A round's merge of the map holds its files for a moment: the delete waits for it.
     pub fn erase(&mut self, id: Ref, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |maps, cx| {
-            let mut waited = 0;
             let claim = loop {
                 if let Some(claim) = state::claim(&id) {
                     break claim;
                 }
-                waited += 1;
-                if waited > CLAIM_TRIES {
-                    return log::warn!("a map's data not deleted: its files stayed in use");
-                }
-                cx.background_executor().timer(CLAIM_WAIT).await;
+                let held = id.clone();
+                unblock(move || state::wait(&held)).await;
             };
             // The worker starts in the update that checks the map, so no board takes it in between.
             let Ok(Some(work)) = maps.update(cx, |maps, cx| {

@@ -336,8 +336,12 @@ impl Syncer {
     /// The timer's time came: a round runs unless one does (it is followed by another), or the pause is not over.
     fn tick(&mut self, cx: &mut Context<Self>) {
         self.due = None;
-        if !self.eligible(cx) || self.blocked.is_some_and(|blocked| Instant::now() < blocked) {
+        if !self.eligible(cx) {
             return;
+        }
+        // A timer may fire a little early: the round waits for the pause's end, not for the next edit.
+        if self.blocked.is_some_and(|blocked| Instant::now() < blocked) {
+            return self.arm(Duration::ZERO, cx);
         }
         if self.running {
             self.again = true;

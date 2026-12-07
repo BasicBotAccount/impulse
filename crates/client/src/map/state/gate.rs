@@ -2,7 +2,7 @@
 //! and a board loading the map waits for it, so it never reads half of what the worker writes.
 
 use std::{
-    collections::HashSet,
+    collections::BTreeSet,
     sync::{Condvar, Mutex, MutexGuard, PoisonError},
 };
 
@@ -11,10 +11,11 @@ use model::Ref;
 
 use crate::storage::Paths;
 
-static HELD: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+/// The maps claimed, as `Ref` text.
+static HELD: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 static FREED: Condvar = Condvar::new();
 
-fn held() -> MutexGuard<'static, Option<HashSet<String>>> {
+fn held() -> MutexGuard<'static, BTreeSet<String>> {
     HELD.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -27,7 +28,7 @@ pub struct Claim {
 
 impl Drop for Claim {
     fn drop(&mut self) {
-        held().get_or_insert_default().remove(&self.key);
+        held().remove(&self.key);
         FREED.notify_all();
     }
 }
@@ -49,14 +50,14 @@ impl Claim {
 /// writes must be started before the thread returns to its loop, or a load waiting for the claim would wait for nothing.
 pub fn claim(id: &Ref) -> Option<Claim> {
     let key = id.to_string();
-    held().get_or_insert_default().insert(key.clone()).then(|| Claim { id: id.clone(), key })
+    held().insert(key.clone()).then(|| Claim { id: id.clone(), key })
 }
 
-/// Returns once nobody holds map `id`'s files. The holder is a worker that needs no thread of ours.
+/// Returns once nobody holds map `id`'s files (blocking). The holder is a worker that needs no thread of ours.
 pub fn wait(id: &Ref) {
     let key = id.to_string();
     let mut held = held();
-    while held.get_or_insert_default().contains(&key) {
+    while held.contains(&key) {
         held = FREED.wait(held).unwrap_or_else(PoisonError::into_inner);
     }
 }
