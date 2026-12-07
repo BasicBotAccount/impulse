@@ -69,7 +69,10 @@ impl Replica {
 
     /// The same content, the same bytes: keys and records in order of their ids.
     pub fn bytes(&self) -> Vec<u8> {
-        serde_json::to_value(self).and_then(|value| serde_json::to_vec(&value)).unwrap_or_default()
+        let mut value = serde_json::to_value(self).unwrap_or_default();
+        // GPUI turns on serde_json's `preserve_order`: a map's keys would come out in its hash order, a new one each load.
+        value.sort_all_objects();
+        serde_json::to_vec(&value).unwrap_or_default()
     }
 
     pub fn map(&self) -> Option<Ref> {
@@ -78,15 +81,14 @@ impl Replica {
 
     fn check(&self) -> Result<()> {
         ensure!(self.map().is_some(), "a document of no map");
-        let (progress, mine) = (&self.progress, &self.mine);
-        let keys = [&progress.found, &progress.hidden, &progress.mine, &progress.shown].into_iter().flat_map(|flags| flags.keys());
-        ensure!(keys.into_iter().all(|key| (1..=MAX_KEY).contains(&key.len())), "a mark of an odd key");
-        let marks = [&progress.found, &progress.hidden, &progress.mine, &progress.shown];
-        ensure!(marks.iter().all(|flags| flags.values().all(|flag| flag.updated <= MAX_STAMP)), "a mark of an odd stamp");
+        let (marks, mine) = (self.progress.marks(), &self.mine);
+        let every_mark = || marks.iter().flat_map(|flags| flags.iter());
+        ensure!(every_mark().all(|(key, _)| (1..=MAX_KEY).contains(&key.len())), "a mark of an odd key");
+        ensure!(every_mark().all(|(_, flag)| flag.updated <= MAX_STAMP), "a mark of an odd stamp");
         let stamps = mine.categories.iter().map(Record::updated).chain(mine.groups.iter().map(Record::updated));
-        let stamps =
+        let mut stamps =
             stamps.chain(mine.icons.iter().map(Record::updated)).chain(mine.pins.iter().flat_map(|pin| [pin.updated, pin.created]));
-        ensure!(stamps.into_iter().all(|stamp| stamp <= MAX_STAMP), "a record of an odd stamp");
+        ensure!(stamps.all(|stamp| stamp <= MAX_STAMP), "a record of an odd stamp");
         unique(mine.categories.iter().map(Record::id))?;
         unique(mine.groups.iter().map(Record::id))?;
         unique(mine.icons.iter().map(Record::id))?;
@@ -102,7 +104,7 @@ impl Replica {
 
 /// Merges the documents other PCs wrote into map `id`'s files, a map no board holds, and gives what this PC then holds.
 /// Nothing is written when nothing is new. Blocking.
-pub fn merge_files(paths: &Paths, id: &Ref, replicas: &[Replica]) -> Result<Replica> {
+pub(crate) fn merge_files(paths: &Paths, id: &Ref, replicas: &[Replica]) -> Result<Replica> {
     let mut saved = Saved::open(paths, id).context("the map's older state is not taken over")?;
     ensure!(saved.progress.saves() && saved.mine.saves(), "the map's state is of another version");
     let mut changed = false;
@@ -143,14 +145,8 @@ impl Saved {
     /// Takes in what `replica` has newer or lacks; nothing here is removed. Whether anything changed.
     pub fn merge(&mut self, replica: &Replica) -> bool {
         let (mut progress, mut mine) = ((*self.progress).clone(), (*self.mine).clone());
-        let theirs = &replica.progress;
         let mut marks = false;
-        for (ours, theirs) in [
-            (&mut progress.found, &theirs.found),
-            (&mut progress.hidden, &theirs.hidden),
-            (&mut progress.mine, &theirs.mine),
-            (&mut progress.shown, &theirs.shown),
-        ] {
+        for (ours, theirs) in progress.marks_mut().into_iter().zip(replica.progress.marks()) {
             marks |= merge_flags(ours, theirs);
         }
         let theirs = &replica.mine;
@@ -269,12 +265,17 @@ mod tests {
 
     #[test]
     fn a_document_has_the_same_bytes_whatever_order_its_marks_came_in() {
-        let (a, b) = (
-            r#"{"a":{"on":true,"updated":1},"b":{"on":true,"updated":2}}"#,
-            r#"{"b":{"on":true,"updated":2},"a":{"on":true,"updated":1}}"#,
-        );
-        let doc = |found: &str| Replica::parse(format!(r#"{{"v":1,"map":"s:m","progress":{{"found":{found}}}}}"#).as_bytes()).unwrap();
-        assert_eq!(doc(a).bytes(), doc(b).bytes());
+        let found = |ids: &mut dyn Iterator<Item = usize>| {
+            let marks: Vec<_> = ids.map(|id| format!(r#""k{id:02}":{{"on":true,"updated":{id}}}"#)).collect();
+            format!(r#"{{"v":1,"map":"s:m","progress":{{"found":{{{}}}}}}}"#, marks.join(","))
+        };
+        let doc = |text: String| Replica::parse(text.as_bytes()).unwrap().bytes();
+        let (up, down) = (doc(found(&mut (0..64))), doc(found(&mut (0..64).rev())));
+        assert_eq!(up, down);
+        // In order, not in a map's hash order: the app's serde_json keeps maps as they were filled.
+        let text = String::from_utf8(up).unwrap();
+        let at: Vec<_> = (0..64).map(|id| text.find(&format!(r#""k{id:02}""#)).unwrap()).collect();
+        assert!(at.is_sorted());
     }
 
     #[test]

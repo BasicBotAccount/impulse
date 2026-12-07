@@ -32,9 +32,7 @@ pub fn kept(paths: &Paths, id: &Ref) -> bool {
         return true;
     }
     let Saved { progress, mine, packs, .. } = Saved::read(paths, id);
-    let marked =
-        [&progress.found, &progress.hidden, &progress.mine, &progress.shown].iter().any(|flags| flags.values().any(|flag| flag.on));
-    marked
+    progress.marks().iter().any(|flags| flags.values().any(|flag| flag.on))
         || !packs.is_empty()
         || live(&mine.categories).next().is_some()
         || live(&mine.groups).next().is_some()
@@ -52,11 +50,7 @@ pub fn erase(paths: &Paths, id: &Ref) -> Result<()> {
         saved.remove_pack(&files, &pack)?;
     }
     // The views go only once what merges is written.
-    saved.progress.try_edit(|progress| {
-        for flags in [&mut progress.found, &mut progress.hidden, &mut progress.mine, &mut progress.shown] {
-            all_off(flags);
-        }
-    })?;
+    saved.progress.try_edit(|progress| progress.marks_mut().into_iter().for_each(all_off))?;
     saved.mine.try_edit(|mine| {
         retire(&mut mine.categories, &[]);
         retire(&mut mine.groups, &[]);

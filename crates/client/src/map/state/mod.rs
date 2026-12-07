@@ -34,11 +34,14 @@ pub use self::{
     layers::{Category, Face, Group, GroupDiff, Hide, Layers},
     own::{IconRef, Link, OwnCategory, OwnGroup, OwnIcon},
     packs::{Export, Pack, PackCounts, PackFile, PackFit, PackFound, PackInfo, PackShare},
-    replica::{Replica, Unread, merge_files},
+    replica::{Replica, Unread},
     stack::pack_of,
     view::{Builtin, Filters, Look, View},
     views::{CurrentView, SavedView},
 };
+// The sync's tests merge without a claim; the app goes through `Claim::merge`.
+#[cfg(test)]
+pub(crate) use self::replica::merge_files;
 use self::{ident::Ident, legacy::Parts};
 use crate::storage::{self, MapFiles, Paths, Stored};
 
@@ -79,6 +82,17 @@ struct Progress {
     /// The map's pins the user shows though a pack hides them (SHOW ANYWAY).
     #[serde(skip_serializing_if = "Flags::is_empty")]
     shown: Flags,
+}
+
+impl Progress {
+    /// Every kind of mark, always in this order: what goes over all of them (a merge, a check, a delete) misses none.
+    fn marks(&self) -> [&Flags; 4] {
+        [&self.found, &self.hidden, &self.mine, &self.shown]
+    }
+
+    fn marks_mut(&mut self) -> [&mut Flags; 4] {
+        [&mut self.found, &mut self.hidden, &mut self.mine, &mut self.shown]
+    }
 }
 
 /// A layer of the user's over the map: own categories, groups and pins; its file's name is its id.

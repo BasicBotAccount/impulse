@@ -68,9 +68,9 @@ fn parse_name(name: &str) -> Option<(&str, &str)> {
 /// What a map's documents in the store gave this round.
 #[derive(Default)]
 struct Pulled {
-    /// Their objects, and what they say.
-    objects: Vec<Object>,
     replicas: Vec<Replica>,
+    /// Their objects' handles and checksums: seen, once merged.
+    seen: Vec<(String, String)>,
     /// This PC's own document is of a newer format: it is not written over.
     own_newer: bool,
 }
@@ -84,20 +84,19 @@ pub async fn cycle(
     local: &[Ref],
     mut merge: impl AsyncFnMut(Ref, Vec<Replica>, Step) -> anyhow::Result<Replica>,
 ) -> Result<Report, Failure> {
-    let listing = cloud.list().await?;
-    let device = cursor.device.clone();
-    let mut maps: BTreeMap<String, Option<Ref>> = local.iter().map(|id| (key(id), Some(id.clone()))).collect();
     let mut report = Report::default();
-    for (key, object) in listing.iter().filter_map(|object| Some((parse_name(&object.name)?.0, object))) {
-        maps.entry(key.to_owned()).or_default();
+    // By the map's key: its id when this PC has it, and its objects in the store.
+    let mut maps: BTreeMap<String, (Option<Ref>, Vec<Object>)> = local.iter().map(|id| (key(id), (Some(id.clone()), Vec::new()))).collect();
+    for object in cloud.list().await? {
+        let Some((key, _)) = parse_name(&object.name) else { continue };
         report.stored += object.size;
+        maps.entry(key.to_owned()).or_default().1.push(object);
     }
     let of = maps.len();
-    for (done, (key, known)) in maps.into_iter().enumerate() {
-        let Pulled { objects, replicas, own_newer } = pull(cloud, &listing, &key, &device, cursor, &mut report).await?;
+    for (done, (key, (known, objects))) in maps.into_iter().enumerate() {
+        let Pulled { replicas, seen, own_newer } = pull(cloud, &objects, &key, cursor, &mut report).await?;
         // A map only the store has is named by what it says of itself.
         let Some(id) = known.or_else(|| replicas.iter().find_map(Replica::map)) else { continue };
-        let taken = !replicas.is_empty();
         let ours = match merge(id, replicas, Step { done, of }).await {
             Ok(ours) => ours,
             Err(e) => {
@@ -107,76 +106,86 @@ pub async fn cycle(
             }
         };
         // Written to disk by now: these are taken in for good.
-        cursor.edit(|cursor| cursor.seen.extend(objects.into_iter().map(|object| (object.handle, object.checksum))));
-        report.merged += usize::from(taken);
+        if !seen.is_empty() {
+            report.merged += 1;
+            cursor.edit(|cursor| cursor.seen.extend(seen));
+        }
         if !own_newer {
-            push(cloud, &listing, &key, &device, cursor, &ours, &mut report).await?;
+            push(cloud, &objects, &key, cursor, &ours, &mut report).await?;
         }
     }
     Ok(report)
 }
 
-/// The documents of the map `key`, this PC's included (an older build's, or a repeated one, may hold what it lacks),
-/// that changed since they were last merged.
+/// The documents among the map's `objects` that changed since they were last merged, this PC's own included (an older
+/// build's, or a repeated one, may hold what it lacks).
 async fn pull(
     cloud: &dyn Cloud,
-    listing: &[Object],
+    objects: &[Object],
     key: &str,
-    device: &str,
     cursor: &mut Stored<Cursor>,
     report: &mut Report,
 ) -> Result<Pulled, Failure> {
+    let own = object_name(key, &cursor.device);
     let mut pulled = Pulled::default();
     let mut skipped = Vec::new();
-    for object in listing.iter().filter(|object| parse_name(&object.name).is_some_and(|(of, _)| of == key)) {
-        if cursor.seen.get(&object.handle) == Some(&object.checksum) {
-            continue;
-        }
-        let own = parse_name(&object.name).is_some_and(|(_, by)| by == device);
-        let skip = Skipped { checksum: object.checksum.clone(), build: BUILD.to_owned(), newer: false };
-        let rejected = match cursor.skipped.get(&object.handle) {
-            Some(before) if before.checksum == skip.checksum && before.build == skip.build => Some(before.newer),
-            _ if object.size > MAX_DOCUMENT => Some(false),
-            _ => match Replica::parse(&cloud.get(&object.handle).await?) {
-                Ok(replica) if replica.map().is_some_and(|map| self::key(&map) == key) => {
-                    pulled.objects.push(object.clone());
+    for object in objects.iter().filter(|object| cursor.seen.get(&object.handle) != Some(&object.checksum)) {
+        let newer = match cursor.skipped.get(&object.handle) {
+            Some(before) if before.checksum == object.checksum && before.build == BUILD => before.newer,
+            _ => match read(cloud, object, key).await? {
+                Ok(replica) => {
                     pulled.replicas.push(replica);
-                    None
+                    pulled.seen.push((object.handle.clone(), object.checksum.clone()));
+                    continue;
                 }
-                Ok(_) => Some(false),
-                Err(Unread::Newer) => Some(true),
-                Err(Unread::Damaged(why)) => {
-                    log::warn!("a document of the store not read: {why}");
-                    Some(false)
+                Err(unread) => {
+                    let newer = unread == Unread::Newer;
+                    skipped.push((object.handle.clone(), Skipped { checksum: object.checksum.clone(), build: BUILD.to_owned(), newer }));
+                    newer
                 }
             },
         };
-        let Some(newer) = rejected else { continue };
         match newer {
             true => report.newer += 1,
             false => report.damaged += 1,
         }
-        pulled.own_newer |= own && newer;
-        skipped.push((object.handle.clone(), Skipped { newer, ..skip }));
+        pulled.own_newer |= newer && object.name == own;
     }
+    // Not fetched again until their bytes or this build change.
     if !skipped.is_empty() {
         cursor.edit(|cursor| cursor.skipped.extend(skipped));
     }
     Ok(pulled)
 }
 
-/// This PC's document of the map `key`, written unless the store already has these bytes from it.
+/// What `object` says of map `key`; a damaged one is logged.
+async fn read(cloud: &dyn Cloud, object: &Object, key: &str) -> Result<Result<Replica, Unread>, Failure> {
+    let replica = if object.size > MAX_DOCUMENT {
+        Err(Unread::Damaged(format!("{} bytes, past the bound", object.size)))
+    } else {
+        Replica::parse(&cloud.get(&object.handle).await?).and_then(|replica| match replica.map() {
+            Some(map) if self::key(&map) == key => Ok(replica),
+            _ => Err(Unread::Damaged("another map's".to_owned())),
+        })
+    };
+    if let Err(Unread::Damaged(why)) = &replica {
+        log::warn!("a document of the store not read: {why}");
+    }
+    Ok(replica)
+}
+
+/// This PC's document of the map `key`, written unless the store already has these bytes from it. `objects`: the map's
+/// in the store.
 async fn push(
     cloud: &dyn Cloud,
-    listing: &[Object],
+    objects: &[Object],
     key: &str,
-    device: &str,
     cursor: &mut Stored<Cursor>,
     ours: &Replica,
     report: &mut Report,
 ) -> Result<(), Failure> {
-    let name = object_name(key, device);
-    let own: Vec<&Object> = listing.iter().filter(|object| object.name == name).collect();
+    let name = object_name(key, &cursor.device);
+    let own: Vec<&Object> = objects.iter().filter(|object| object.name == name).collect();
     let bytes = ours.bytes();
     let digest = hex(&Sha256::digest(&bytes));
     if !own.is_empty() && cursor.pushed.get(key) == Some(&digest) {
@@ -196,7 +205,7 @@ async fn push(
     // What was just written is not read back as another PC's.
     cursor.edit(|cursor| {
         cursor.pushed.insert(key.to_owned(), digest);
-        cursor.seen.insert(written.handle.clone(), written.checksum.clone());
+        cursor.seen.insert(written.handle, written.checksum);
     });
     Ok(())
 }
