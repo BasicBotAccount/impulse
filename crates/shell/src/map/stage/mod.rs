@@ -223,7 +223,8 @@ impl Stage {
             | BoardEvent::MarkDeleted
             | BoardEvent::Track(_)
             | BoardEvent::TrackNext
-            | BoardEvent::Relisted => {}
+            | BoardEvent::Relisted
+            | BoardEvent::Edited => {}
             BoardEvent::Bring { to, close } => {
                 let board = board.read(cx);
                 if let Load::Ready(map) = &board.map {

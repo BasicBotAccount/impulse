@@ -44,7 +44,7 @@ impl Board {
             return Task::ready(Err(anyhow!("not the map shown").into()));
         }
         let export = self.saved_mut().reserve(map, title, about, share);
-        self.save();
+        self.save(cx);
         let media = self.paths.map_media();
         cx.background_spawn(async move { Ok(unblock(move || pack::write(&file, &export, &media)).await?) })
     }

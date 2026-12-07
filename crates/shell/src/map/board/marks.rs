@@ -77,7 +77,7 @@ impl Board {
         }
         let id = saved.add_pin(at, position, name.into(), group);
         self.recount();
-        self.save();
+        self.save(cx);
         cx.emit(BoardEvent::Filtered);
         if self.open {
             self.show_new(id.clone(), bring, cx);
@@ -99,7 +99,7 @@ impl Board {
             cx.emit(BoardEvent::Selected);
         }
         self.recount();
-        self.save();
+        self.save(cx);
         cx.emit(BoardEvent::MarkDeleted);
         cx.notify();
     }
@@ -174,7 +174,7 @@ impl Board {
         let (Load::Ready(map), None) = (&self.map, pack_of(id)) else { return };
         let map = map.clone();
         self.saved_mut().move_pin(id, at, map.frame.as_ref());
-        self.save();
+        self.save(cx);
         cx.emit(BoardEvent::MarkMoved);
         cx.notify();
     }
@@ -185,7 +185,7 @@ impl Board {
         let (map, id) = (map.clone(), pin.id.clone());
         let Some(frame) = &map.frame else { return };
         self.saved_mut().place_pin(&id, position, frame);
-        self.save();
+        self.save(cx);
         cx.emit(BoardEvent::MarkMoved);
         cx.notify();
     }

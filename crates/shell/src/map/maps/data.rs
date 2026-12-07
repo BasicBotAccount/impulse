@@ -55,7 +55,7 @@ impl Maps {
     /// CLEAN UP: the pictures and clips no state file names go. The board writes what it holds first, so a pin just
     /// given one counts.
     pub fn clean_up(&mut self, cx: &mut Context<Self>) -> Task<()> {
-        self.board.update(cx, |board, _| board.save());
+        self.board.update(cx, |board, cx| board.save(cx));
         let paths = self.paths.clone();
         cx.spawn(async move |_, _| {
             if let Err(e) = unblock(move || unused::clean_up(&paths)).await {

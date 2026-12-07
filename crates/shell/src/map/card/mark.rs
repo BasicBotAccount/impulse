@@ -63,7 +63,7 @@ fn edits<T: EventEmitter<InputEvent>>(input: &Entity<T>, text: fn(&T) -> String,
             let text = text(input.read(cx));
             card.board.update(cx, |board, cx| board.edit_mark(edit(text), cx));
         }
-        InputEvent::Blur => card.board.update(cx, |board, _| board.save()),
+        InputEvent::Blur => card.board.update(cx, |board, cx| board.save(cx)),
         _ => {}
     })
     .detach();
@@ -224,7 +224,7 @@ impl Card {
         let recolor = |card: &mut Self, hex, cx: &mut Context<Self>| {
             card.board.update(cx, |board, cx| {
                 board.edit_mark(PinEdit::Color(hex), cx);
-                board.save();
+                board.save(cx);
             })
         };
         let swatches = h_flex().gap(tk.u(2.)).children(swatches("mark-color", Some(color), recolor, cx));

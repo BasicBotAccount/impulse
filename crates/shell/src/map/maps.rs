@@ -88,8 +88,6 @@ pub struct Maps {
     tracked: Option<Tracked>,
     camera: Option<Camera>,
     importing: Option<Task<()>>,
-    // The big board's count of changes to the state last heard (`MapsEvent::Edited`).
-    edits: u64,
     _load: Task<()>,
     _forget: Task<()>,
     _offers: Task<()>,
@@ -136,14 +134,6 @@ impl Maps {
         PlayerMarker::init(paths, cx);
         let live_board = cx.new(|_| Board::live(paths.clone(), art));
         Self::hear_boards(&board, &live_board, cx);
-        cx.observe(&board, |maps, board, cx| {
-            let edits = board.read(cx).edits();
-            if edits != maps.edits {
-                maps.edits = edits;
-                cx.emit(MapsEvent::Edited);
-            }
-        })
-        .detach();
         let live_map = cx.new(|cx| LiveMap::new(registry.clone(), live_board, board.clone(), Media::Tiles.dir(paths), paths, cx));
         Self {
             registry,
@@ -171,7 +161,6 @@ impl Maps {
             tracked: None,
             camera: None,
             importing: None,
-            edits: 0,
             _load: Task::ready(()),
             _forget: Task::ready(()),
             _offers: Task::ready(()),
@@ -238,7 +227,7 @@ impl Maps {
         self.importing = None;
         self.keep_view(cx);
         self.board.update(cx, |board, cx| {
-            board.save();
+            board.save(cx);
             board.set_open(false, cx);
         });
         self.forget_later(cx);
@@ -429,8 +418,8 @@ impl Maps {
                 self.keep_view(cx);
             }
             self._load = Task::ready(());
-            self.board.update(cx, |board, _| {
-                board.save();
+            self.board.update(cx, |board, cx| {
+                board.save(cx);
                 board.forget();
             });
             // The stage's tiles and epoch go with the map, so no old load lands while a fallback loads.

@@ -108,14 +108,14 @@ impl Board {
         for name in names {
             self.saved_mut().edit_pin(&id, PinEdit::AddMedia(name));
         }
-        self.save();
+        self.save(cx);
         cx.notify();
     }
 
     /// The file stays: another pin or a later sync may hold it.
     pub fn detach(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
         self.saved_mut().edit_pin(id, PinEdit::RemoveMedia(name.to_owned()));
-        self.save();
+        self.save(cx);
         cx.notify();
     }
 }

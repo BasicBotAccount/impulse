@@ -55,6 +55,7 @@ impl Maps {
         })
         .detach();
         cx.subscribe(board, |maps, board, event: &BoardEvent, cx| match event {
+            BoardEvent::Edited => cx.emit(MapsEvent::Edited),
             BoardEvent::Found(found) => cx.emit(MapsEvent::Found(found.clone())),
             BoardEvent::Teleported { to, from } => maps.landed(*from, *to, cx),
             BoardEvent::Track(Some(pin)) => {

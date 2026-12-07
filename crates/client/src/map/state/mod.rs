@@ -264,14 +264,17 @@ impl Saved {
         self.progress.unsaved() || self.mine.unsaved()
     }
 
-    /// Writes what changed (blocking, tiny).
-    pub fn flush(&mut self) {
+    /// Writes what changed (blocking, tiny); whether marks or records reached the disk.
+    pub fn flush(&mut self) -> bool {
+        let before = [self.progress.unsaved(), self.mine.unsaved()];
         // A view before the file naming it as the one on.
         self.views.flush();
         self.view.flush();
         self.progress.flush();
         self.mine.flush();
         self.ident.flush();
+        // A flush only cleans: what differs was written.
+        before != [self.progress.unsaved(), self.mine.unsaved()]
     }
 
     /// What the map is called now, kept for lists that cannot ask its source.

@@ -76,6 +76,8 @@ pub enum BoardEvent {
     TrackNext,
     /// A word of a pin of the user's in a group changed: what a list or a search holds, not what the map counts.
     Relisted,
+    /// The user's marks or records were written: news for their other PCs. A view, a camera or a filter is not.
+    Edited,
 }
 
 impl EventEmitter<BoardEvent> for Board {}
@@ -127,8 +129,6 @@ pub struct Board {
     every: Duration,
     // Off for the minimap's board: the user's state of a map is written by the board they change it on.
     saves: bool,
-    // Counts the changes made to the state: `Maps` tells sync from it that something is new to send.
-    edits: u64,
     // A pack is on its way in.
     packing: bool,
     // COMPARE ON MAP, and what WITH PACKS marks.
@@ -189,7 +189,6 @@ impl Board {
             open: false,
             every,
             saves,
-            edits: 0,
             packing: false,
             compare: None,
             changed: None,
@@ -245,7 +244,7 @@ impl Board {
 
     /// Waits for the map `id` in `locale`; the one shown keeps its state on disk first.
     pub fn pending(&mut self, id: Ref, title: &str, locale: Locale, cx: &mut Context<Self>) {
-        self.save();
+        self.save(cx);
         // The same map again (a revision, a language) keeps its open group.
         if self.id.as_ref() != Some(&id) {
             self.scope = None;
@@ -303,9 +302,12 @@ impl Board {
     }
 
     /// Keeps what changed of the user's state of the map on screen; blocking, so saves land in order (small, on a click).
-    pub fn save(&mut self) {
-        if self.saves && matches!(self.map, Load::Ready(_)) {
-            self.saved_mut().flush();
+    pub fn save(&mut self, cx: &mut Context<Self>) {
+        if !self.saves || !matches!(self.map, Load::Ready(_)) {
+            return;
+        }
+        if self.saved_mut().flush() {
+            cx.emit(BoardEvent::Edited);
         }
     }
 
@@ -323,12 +325,7 @@ impl Board {
     }
 
     fn saved_mut(&mut self) -> &mut Saved {
-        self.edits += 1;
         Rc::make_mut(&mut self.saved)
-    }
-
-    pub fn edits(&self) -> u64 {
-        self.edits
     }
 
     /// The stage's camera (center and span, turn), kept with the map at the next save.
@@ -354,7 +351,7 @@ impl Board {
     }
 
     fn filtered(&mut self, cx: &mut Context<Self>) {
-        self.save();
+        self.save(cx);
         cx.emit(BoardEvent::Filtered);
         cx.notify();
     }

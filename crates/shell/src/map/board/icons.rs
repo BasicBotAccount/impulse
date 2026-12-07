@@ -21,7 +21,7 @@ impl Board {
         let Some(id) = target.id().filter(|_| self.holds(target)) else { return };
         self.saved_mut().edit_pin(&id, PinEdit::Icon(icon));
         self.recount();
-        self.save();
+        self.save(cx);
         cx.notify();
     }
 
@@ -47,7 +47,7 @@ impl Board {
             icons.update(cx, |icons, cx| icons.insert(name.clone(), icon, cx));
         }
         let icon = self.saved_mut().add_icon(&name);
-        self.save();
+        self.save(cx);
         cx.notify();
         Some(icon)
     }
