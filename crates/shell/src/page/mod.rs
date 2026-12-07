@@ -43,7 +43,7 @@ use crate::{
     setup::Setup,
     sounds::{Cues, SoundsView},
     sources::Sources,
-    sync::{CloudSync, OpenSync, SyncChip, SyncView, Syncer},
+    sync::{CloudSync, FilesCame, OpenSync, SyncChip, SyncView, Syncer},
     systray::TrayIcon,
     trainer::{TrainerEvent, Trainers},
     update::{UpdatePanel, Updates},
@@ -143,6 +143,7 @@ impl Page {
         let resources = cx.new(|cx| Resources::new(registry.clone(), &paths, &sources, maps.clone(), cx));
         let plugins = cx.new(|cx| Plugins::new(plugins, cx));
         let sync = cx.new(|cx| Syncer::new(cloud.store, cloud.account, maps.clone(), settings.clone(), &paths, cx));
+        cx.subscribe(&sync, |page, _, _: &FilesCame, cx| page.maps.update(cx, |maps, cx| maps.files_came(cx))).detach();
         // Only a source the page reads from reloads it: a plugin's answer cache must not stop a live trainer.
         let plays = registry.clone();
         cx.subscribe(&resources, move |page, _, event: &ResourcesEvent, cx| match event {

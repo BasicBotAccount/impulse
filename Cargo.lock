@@ -963,6 +963,7 @@ dependencies = [
  "blocking",
  "disk",
  "fetch",
+ "flate2",
  "futures",
  "getrandom 0.4.3",
  "image",

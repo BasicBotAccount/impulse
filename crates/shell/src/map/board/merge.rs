@@ -2,8 +2,8 @@
 
 use std::rc::Rc;
 
-use anyhow::{Result, bail};
-use client::map::state::{Replica, Saved};
+use anyhow::{Result, anyhow, bail};
+use client::map::state::{Merged, Replica, Saved};
 use gpui_kit::Context;
 use model::Ref;
 
@@ -16,10 +16,11 @@ impl Board {
         self.saves && self.id.as_ref() == Some(id) && matches!(self.map, Load::Ready(_))
     }
 
-    /// Merges what other PCs wrote into the state on screen and writes it; what this board then holds. Not Ok before it is
-    /// on disk, so the round does not count the documents taken.
-    pub fn merge(&mut self, replicas: &[Replica], cx: &mut Context<Self>) -> Result<Replica> {
+    /// Merges what other PCs wrote (their documents' bytes) into the state on screen and writes it; what this board then
+    /// holds. Not Ok before it is on disk, so the round does not count the documents taken.
+    pub fn merge(&mut self, documents: &[Vec<u8>], cx: &mut Context<Self>) -> Result<Merged> {
         let Some(id) = self.id.clone() else { bail!("no map is held") };
+        let replicas = documents.iter().map(|bytes| Replica::parse(bytes).map_err(|e| anyhow!("{e}"))).collect::<Result<Vec<_>>>()?;
         let shown = self.mark.as_ref().and_then(|mark| self.saved.pin(mark)).map(|pin| pin.updated);
         // Not `saved_mut`: what a merge changes is no edit of the user's, and needs no round of its own.
         let changed = !replicas.is_empty() && {
@@ -37,7 +38,7 @@ impl Board {
         if changed || self.saved.unsaved() {
             Rc::make_mut(&mut self.saved).commit()?;
         }
-        Ok(self.saved.replica(&id))
+        Ok(Merged::from(&self.saved.replica(&id)))
     }
 
     /// The minimap's board reads the state again from disk, after a merge there (it never writes).

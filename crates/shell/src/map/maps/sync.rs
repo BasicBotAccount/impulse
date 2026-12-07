@@ -2,22 +2,23 @@
 
 use anyhow::{Result, anyhow};
 use blocking::unblock;
-use client::map::state::{self, Replica};
+use client::map::state::{self, Merged};
 use gpui_kit::{Context, Task};
 use model::Ref;
 
 use super::Maps;
 
 impl Maps {
-    /// Merges `replicas` into map `id` and answers what this PC then holds of it. The big board holding the map takes
-    /// them into its memory; otherwise the files do, off the UI thread, behind the map's claim so that no board loads or
-    /// erases half of it. Busy maps and a failed write answer an error: the round leaves them for the next.
-    pub fn merge(&mut self, id: Ref, replicas: Vec<Replica>, cx: &mut Context<Self>) -> Task<Result<Replica>> {
+    /// Merges other PCs' `documents` (their bytes) into map `id` and answers what this PC then holds of it. The big board
+    /// holding the map takes them into its memory; otherwise the files do, off the UI thread, behind the map's claim so
+    /// that no board loads or erases half of it. Busy maps and a failed write answer an error: the round leaves them for
+    /// the next.
+    pub fn merge(&mut self, id: Ref, documents: Vec<Vec<u8>>, cx: &mut Context<Self>) -> Task<Result<Merged>> {
         if self.board.read(cx).writes(&id) {
-            return Task::ready(self.board.update(cx, |board, cx| board.merge(&replicas, cx)));
+            return Task::ready(self.board.update(cx, |board, cx| board.merge(&documents, cx)));
         }
         let Some(claim) = state::claim(&id) else { return Task::ready(Err(anyhow!("the map's files are in use"))) };
-        let (paths, documents) = (self.paths.clone(), replicas.iter().map(Replica::bytes).collect::<Vec<_>>());
+        let paths = self.paths.clone();
         // With nothing new the files stay as they were.
         let live = (!documents.is_empty()).then(|| self.live_map.read(cx).board.clone());
         // Started here, in the update that took the claim: a load that waits for it needs the worker running already.
@@ -32,7 +33,15 @@ impl Maps {
                     }
                 });
             }
-            Replica::parse(&merged).map_err(|e| anyhow!("{e}"))
+            Ok(merged)
         })
+    }
+
+    /// Pictures, clips or icons came from another PC: what was drawn without them loads again.
+    pub fn files_came(&mut self, cx: &mut Context<Self>) {
+        self.pictures.update(cx, |pictures, cx| pictures.arrived(cx));
+        for board in [self.board.clone(), self.live_map.read(cx).board.clone()] {
+            board.update(cx, |board, cx| board.files_came(cx));
+        }
     }
 }

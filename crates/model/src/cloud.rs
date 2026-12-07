@@ -1,5 +1,7 @@
 //! Where the user's own data is kept beyond this PC, so another PC of theirs can read it: a store of named objects.
 
+use std::{io::Read, path::PathBuf};
+
 use futures::future::BoxFuture;
 
 use crate::Failure;
@@ -22,10 +24,18 @@ pub trait Cloud: Send + Sync {
 
     fn get(&self, handle: &str) -> BoxFuture<'static, Result<Vec<u8>, Failure>>;
 
-    /// Writes `bytes` as `name`: over the object `replace` names, else as a new one.
+    /// Writes `bytes` over the object `replace` names, which keeps its name, else (none, or gone) as a new object `name`.
     fn put(&self, name: &str, bytes: Vec<u8>, replace: Option<&str>) -> BoxFuture<'static, Result<Object, Failure>>;
 
     fn delete(&self, handle: &str) -> BoxFuture<'static, Result<(), Failure>>;
+
+    /// The file at `from` as a new object `name`, read as it is sent: a file may be large. One that cannot be opened is
+    /// `NotFound`.
+    fn upload(&self, name: &str, from: PathBuf) -> BoxFuture<'static, Result<Object, Failure>>;
+
+    /// The object's bytes as they come, once the store answered. Reading blocks (never on the UI thread) and is bounded
+    /// by the reader; a read that fails is the connection's.
+    fn open(&self, handle: &str) -> BoxFuture<'static, Result<Box<dyn Read + Send>, Failure>>;
 
     /// The bytes the user's account may hold, theirs and ours together; None when nothing limits it.
     fn quota(&self) -> BoxFuture<'static, Result<Option<u64>, Failure>>;

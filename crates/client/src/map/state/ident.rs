@@ -1,6 +1,11 @@
 //! Which map a folder of `map_data` is: a folder's name is a hash past a bound and cannot be read back, so each
 //! one names its map in `ident.json`.
 
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
 use model::Ref;
 use serde::{Deserialize, Serialize};
 
@@ -17,7 +22,7 @@ pub(super) struct Ident {
 
 impl Ident {
     /// The identity of `id`'s folder: a folder from before it, or of another map, is marked for the next write.
-    pub(super) fn load(file: std::path::PathBuf, id: &Ref) -> Stored<Self> {
+    pub(super) fn load(file: PathBuf, id: &Ref) -> Stored<Self> {
         let mut ident = Stored::<Self>::load(file);
         let name = id.to_string();
         if ident.map != name {
@@ -40,19 +45,36 @@ pub struct Known {
     pub title: String,
 }
 
-/// The maps with a folder of their own on disk, in no order (blocking: a folder scan). A folder with no identity file is
-/// named by its own and its source's folder names, unless a long id hashed them: that one waits for its map to be opened.
-pub fn known(paths: &Paths) -> Vec<Known> {
-    let folders = |dir: std::path::PathBuf| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path());
-    folders(paths.map_data())
-        .flat_map(folders)
-        .filter_map(|folder| {
+/// The maps with a folder of their own on disk, in no order (blocking: a folder scan); an error when a folder does not
+/// read, as a map left out reads as gone. A folder with no identity file is named by its own and its source's folder
+/// names, unless a long id hashed them: that one waits for its map to be opened.
+pub fn known(paths: &Paths) -> io::Result<Vec<Known>> {
+    let mut known = Vec::new();
+    for source in folders(&paths.map_data())? {
+        for folder in folders(&source)? {
             let ident = Stored::<Ident>::load(folder.join("ident.json"));
             let named = || {
                 let (source, map) = (folder.parent()?.file_name()?.to_str()?, folder.file_name()?.to_str()?);
                 Ref::parse(&format!("{}:{}", text_of(source)?, text_of(map)?))
             };
-            Some(Known { id: Ref::parse(&ident.map).or_else(named)?, title: ident.title.clone() })
-        })
-        .collect()
+            known.extend(Ref::parse(&ident.map).or_else(named).map(|id| Known { id, title: ident.title.clone() }));
+        }
+    }
+    Ok(known)
+}
+
+/// The folders in `dir`; none when it is missing.
+fn folders(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let entries = match fs::read_dir(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let mut folders = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            folders.push(entry.path());
+        }
+    }
+    Ok(folders)
 }

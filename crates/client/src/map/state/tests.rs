@@ -424,7 +424,7 @@ fn a_maps_folder_names_its_map_and_a_folder_from_before_is_named_at_load() {
     saved.set_title("Embervale");
     saved.flush();
     let listed = |paths: &Paths| {
-        let mut all: Vec<_> = known(paths).into_iter().map(|known| (known.id.to_string(), known.title)).collect();
+        let mut all: Vec<_> = known(paths).unwrap().into_iter().map(|known| (known.id.to_string(), known.title)).collect();
         all.sort();
         all
     };
@@ -433,7 +433,7 @@ fn a_maps_folder_names_its_map_and_a_folder_from_before_is_named_at_load() {
     let older = paths.map_files(&second);
     fs::create_dir_all(older.dir()).unwrap();
     fs::write(older.progress(), "{}").unwrap();
-    assert_eq!(known(&paths).len(), 2, "named by its folders' names");
+    assert_eq!(known(&paths).unwrap().len(), 2, "named by its folders' names");
     assert!(!older.ident().exists());
     drop(Saved::load(&paths, &second, &map()));
     assert!(older.ident().exists());
@@ -461,7 +461,7 @@ fn deleting_a_maps_data_turns_marks_off_and_records_into_tombstones_and_leaves_o
     assert!(!paths.map_files(&gone).view().exists());
     let written: serde_json::Value = serde_json::from_slice(&fs::read(paths.map_files(&gone).preset("mine")).unwrap()).unwrap();
     assert_eq!(written["pins"][0]["deleted"], true);
-    assert_eq!(known(&paths).len(), 2, "the folder stays, named, with its tombstones");
+    assert_eq!(known(&paths).unwrap().len(), 2, "the folder stays, named, with its tombstones");
 
     let back = Saved::load(&paths, &gone, &map());
     assert!(!back.found("p") && back.pins().next().is_none());

@@ -1,5 +1,5 @@
-//! What this PC knows of the store between rounds. Lost or damaged, the next round reads everything again and writes
-//! this PC's documents anew: what merges only adds, so that is safe.
+//! What this PC knows of the store between rounds, saved once a round ends. Lost or damaged, the next round reads
+//! everything again and writes this PC's maps anew: what merges only adds, so that is safe.
 
 use std::collections::HashMap;
 
@@ -14,12 +14,14 @@ pub struct Cursor {
     pub(super) device: String,
     /// Whose store the rest is about: another account starts over.
     account: String,
-    /// The other PCs' objects as last merged here: handle to checksum.
+    /// The bundles as last merged here: handle to checksum.
     pub(super) seen: HashMap<String, String>,
-    /// What this PC last wrote for each map: its key to a digest of the bytes.
-    pub(super) pushed: HashMap<String, String>,
-    /// Objects that were not taken as documents, by handle: they are not fetched again until their bytes or this build change.
+    /// The digest of the maps this PC last wrote.
+    pub(super) written: String,
+    /// Objects not taken, by handle: they are not fetched again until their bytes or this build change.
     pub(super) skipped: HashMap<String, Skipped>,
+    /// The store's files no map names, by handle: since when (ms), as rounds found them.
+    pub(super) unnamed: HashMap<String, u64>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -41,8 +43,9 @@ impl Cursor {
                 }
                 cursor.account = account.to_owned();
                 cursor.seen.clear();
-                cursor.pushed.clear();
+                cursor.written.clear();
                 cursor.skipped.clear();
+                cursor.unnamed.clear();
             });
         }
         cursor

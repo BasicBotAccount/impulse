@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use client::sync::{Held, Step};
 use gpui_kit::{
     App, Context, Div, Entity, IntoElement, Render, SharedString, Task, Window,
     component::{h_flex, v_flex},
@@ -22,6 +23,7 @@ use tweak_ui::{
 
 use super::{Status, Syncer};
 use crate::{
+    about::Link,
     resources::{entry, sized},
     settings::{label, row},
     ui::{
@@ -53,9 +55,13 @@ fn synced(cx: &App, age: Duration) -> SharedString {
     }
 }
 
-/// What the tab keeps, in the one color the maps' kind has in the bar and the legend.
+/// Each kind's one color in the bar and the legend.
 fn maps_shade(cx: &App) -> Shade {
     Shade::Solid(tokens(cx).color.series[0])
+}
+
+fn files_shade(cx: &App) -> Shade {
+    Shade::Solid(tokens(cx).color.series[1])
 }
 
 impl Render for SyncView {
@@ -69,7 +75,7 @@ impl Render for SyncView {
             return self.disconnected(status, refused, page, cx).into_any_element();
         };
         let (progress_now, age, stored, auto) = (sync.progress(), sync.age(), sync.stored(), sync.auto(cx));
-        let quota = sync.quota();
+        let (quota, media, no_room) = (sync.quota(), sync.media(cx), sync.no_room());
         let settings = sync.settings().clone();
         // The age is worded to the minute: the next minute draws it again, while it shows.
         self._tick = match age.filter(|_| status == Status::Synced) {
@@ -118,11 +124,11 @@ impl Render for SyncView {
         let either = |by_itself, by_hand| t(cx, if auto { by_itself } else { by_hand });
         let (about, mark) = match status {
             Status::Syncing => {
+                let counted = |key, done: usize, of: usize| tf(cx, key, &[("done", Arg::Num(done as f64)), ("of", Arg::Num(of as f64))]);
                 let about = match progress_now {
-                    Some(step) => {
-                        let args = [("done", Arg::Num((step.done + 1) as f64)), ("of", Arg::Num(step.of as f64))];
-                        tf(cx, key::SYNC_ABOUT_PROGRESS, &args)
-                    }
+                    Some(Step::Maps { done, of }) => counted(key::SYNC_ABOUT_PROGRESS, done + 1, of),
+                    Some(Step::Files { done, of }) => counted(key::SYNC_ABOUT_FILES, done, of),
+                    Some(Step::Writing) => t(cx, key::SYNC_ABOUT_WRITING),
                     None => t(cx, key::SYNC_ABOUT_CHECKING),
                 };
                 (about, Role::Info)
@@ -156,21 +162,21 @@ impl Render for SyncView {
                     view.sync.update(cx, |sync, cx| if reconnect { sync.connect(cx) } else { sync.sync_now(cx) });
                 }),
             ));
-        // A round that lists the store has no end in sight; once it goes map by map, it has one.
+        // Reading and writing the store have no end in sight; the maps and the files go one by one.
         let bar = busy.then(|| {
-            let bar = progress(
-                "sync-progress",
-                t(cx, key::SYNC_STATE_SYNCING),
-                // The maps behind it: the one it is at is not done.
-                progress_now.map_or(0., |step| step.done as f32 / step.of.max(1) as f32),
-            );
+            let share = match progress_now {
+                Some(Step::Maps { done, of } | Step::Files { done, of }) => Some(done as f32 / of.max(1) as f32),
+                _ => None,
+            };
+            let bar = progress("sync-progress", t(cx, key::SYNC_STATE_SYNCING), share.unwrap_or_default());
             let bar = bar.role(Role::Info).thin().mt(tk.u(1.));
-            if progress_now.is_none() { bar.indeterminate() } else { bar }
+            if share.is_none() { bar.indeterminate() } else { bar }
         });
         let note = |title, about| callout(Role::Warning, t(cx, title)).description(t(cx, about)).mt(tk.u(1.5));
         let warning = match status {
             Status::SignedOut => Some(note(key::SYNC_SIGNED_OUT_TITLE, key::SYNC_SIGNED_OUT_HINT)),
             Status::Full => Some(note(key::SYNC_FULL_TITLE, key::SYNC_FULL_HINT)),
+            _ if no_room && media => Some(note(key::SYNC_FULL_TITLE, key::SYNC_FILES_FULL_HINT)),
             _ => None,
         };
 
@@ -179,12 +185,28 @@ impl Render for SyncView {
             Some(bytes) => tf(cx, key::SYNC_IN_DRIVE_OF, &[("size", Arg::Str(&sized(cx, bytes)))]),
             None => t(cx, key::SYNC_IN_DRIVE_HINT),
         };
+        let total = stored.map(|held| held.maps + held.files);
         let held =
-            row(t(cx, key::SYNC_IN_DRIVE), kept_of, cx).mt(tk.u(2.)).border_b_0().children(stored.map(|bytes| title(sized(cx, bytes), cx)));
-        let bar_of_kinds = stored.map(|_| progress("sync-held", t(cx, key::SYNC_IN_DRIVE), 0.).parts([(1., maps_shade(cx))]).mb(tk.u(1.)));
-        let size = stored.map(|bytes| sized(cx, bytes)).unwrap_or_default();
-        let maps = entry(Some(maps_shade(cx)), t(cx, key::SYNC_KIND_MAPS), t(cx, key::SYNC_KIND_MAPS_HINT), size, cx)
+            row(t(cx, key::SYNC_IN_DRIVE), kept_of, cx).mt(tk.u(2.)).border_b_0().children(total.map(|bytes| title(sized(cx, bytes), cx)));
+        let bar_of_kinds = stored.map(|held| {
+            let share = |bytes: u64| bytes as f32 / (held.maps + held.files).max(1) as f32;
+            let parts = [(share(held.maps), maps_shade(cx)), (share(held.files), files_shade(cx))];
+            progress("sync-held", t(cx, key::SYNC_IN_DRIVE), 0.).parts(parts).mb(tk.u(1.))
+        });
+        let size = |bytes: fn(Held) -> u64| stored.map(|held| sized(cx, bytes(held))).unwrap_or_default();
+        let maps = entry(Some(maps_shade(cx)), t(cx, key::SYNC_KIND_MAPS), t(cx, key::SYNC_KIND_MAPS_HINT), size(|held| held.maps), cx)
             .child(switch("sync-kind-maps", t(cx, key::SYNC_KIND_MAPS), true, cx).disabled(true));
+        let media_settings = settings.clone();
+        let files =
+            entry(Some(files_shade(cx)), t(cx, key::SYNC_KIND_FILES), t(cx, key::SYNC_KIND_FILES_HINT), size(|held| held.files), cx).child(
+                switch("sync-kind-files", t(cx, key::SYNC_KIND_FILES), media, cx).on_press(cx.listener(move |view, _, _, cx| {
+                    media_settings.update(cx, |settings, cx| settings.edit(|prefs| prefs.sync.media = !media, cx));
+                    // Turned on: what waits goes now, not at the next round.
+                    if !media {
+                        view.sync.update(cx, |sync, cx| sync.sync_now(cx));
+                    }
+                })),
+            );
         page.child(lead)
             .child(line)
             .children(bar)
@@ -192,6 +214,7 @@ impl Render for SyncView {
             .child(held)
             .children(bar_of_kinds)
             .child(maps)
+            .child(files)
             .child(row(t(cx, key::SYNC_AUTO), t(cx, key::SYNC_AUTO_HINT), cx).border_b_0().child(
                 switch("sync-auto", t(cx, key::SYNC_AUTO), auto, cx).on_press(move |_, _, cx| {
                     settings.update(cx, |settings, cx| settings.edit(|prefs| prefs.sync.auto = !auto, cx));
@@ -258,11 +281,17 @@ impl SyncView {
                     .child(drawn(Text::Hint, t(cx, text), cx).text_color(tk.color.text_3))
             }),
         );
-        let kinds = entry(Some(maps_shade(cx)), t(cx, key::SYNC_KIND_MAPS), t(cx, key::SYNC_KIND_MAPS_HINT), SharedString::default(), cx);
+        let kind = |shade, name, about| entry(Some(shade), t(cx, name), t(cx, about), SharedString::default(), cx);
         page.child(head)
             .child(facts)
             .child(drawn(Text::Eyebrow, t(cx, key::SYNC_KEPT), cx).text_color(tk.color.text_4).pt(tk.u(2.)))
-            .child(kinds.border_b_0())
-            .child(hint(t(cx, key::SYNC_STAYS), cx).pt(tk.u(2.)))
+            .child(kind(maps_shade(cx), key::SYNC_KIND_MAPS, key::SYNC_KIND_MAPS_HINT))
+            .child(kind(files_shade(cx), key::SYNC_KIND_FILES, key::SYNC_KIND_FILES_HINT).border_b_0())
+            .child(
+                h_flex().flex_wrap().gap(tk.u(2.)).pt(tk.u(2.)).child(hint(t(cx, key::SYNC_STAYS), cx)).child(
+                    button("sync-privacy", t(cx, key::SYNC_PRIVACY), Variant::Link, Role::Accent, Size::Sm, cx)
+                        .on_press(|_, _, cx| Link::Privacy.open(cx)),
+                ),
+            )
     }
 }

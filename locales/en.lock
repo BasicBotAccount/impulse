@@ -1104,6 +1104,8 @@ sync-note-disconnect 8db97559390407c9
 sync-kept 3fdf8d150147ae72
 sync-kind-maps 7b780b002a591854
 sync-kind-maps-hint 41cc27c5aad403eb
+sync-kind-files feea945f9b0fd8ab
+sync-kind-files-hint 3e178229050cff97
 sync-connected a39f587ac7394059
 sync-disconnect 5b0583ad644183d4
 sync-state-synced 4639aa7275cfa6d0
@@ -1120,6 +1122,8 @@ sync-about-synced ed13c51c1c6aef15
 sync-about-manual 5fac38b24681485b
 sync-about-checking dc407b55c44a8991
 sync-about-progress bfa16539d8d1d8e9
+sync-about-files e95ee8536e4e73b2
+sync-about-writing ffbb2cd2a9c534a8
 sync-about-offline 47062a0b78f199c1
 sync-about-offline-manual 658d1ba7b2433bbc
 sync-about-failed 2ec785fb203d3b19
@@ -1130,6 +1134,7 @@ sync-signed-out-title 5c67aaec114ec599
 sync-signed-out-hint 7ef2993b5650403e
 sync-full-title 6c167956d4e330ce
 sync-full-hint c7c969a9fddb7d1d
+sync-files-full-hint c2b33ac5466405b1
 sync-now 38d3d5d12dc7baf3
 sync-in-drive adea6d338139e3e8
 sync-in-drive-hint 8acdc97d449e4398
@@ -1137,3 +1142,4 @@ sync-in-drive-of e0fb485f955421dd
 sync-auto c70b8740f00a7529
 sync-auto-hint 9d5a8cf89b9a0e9d
 sync-stays 4458034e80f0689c
+sync-privacy ac49d62bb4807cb8

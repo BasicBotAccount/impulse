@@ -79,6 +79,12 @@ impl Replica {
         Ref::parse(&self.map)
     }
 
+    /// The files its live pins and icons show.
+    pub fn media(&self) -> impl Iterator<Item = &str> {
+        let pins = self.mine.pins.iter().filter(|pin| !pin.deleted).flat_map(|pin| pin.media.iter().map(String::as_str));
+        pins.chain(self.mine.icons.iter().filter(|icon| !icon.deleted).map(|icon| &*icon.media))
+    }
+
     fn check(&self) -> Result<()> {
         ensure!(self.map().is_some(), "a document of no map");
         let (marks, mine) = (self.progress.marks(), &self.mine);
@@ -102,9 +108,21 @@ impl Replica {
     }
 }
 
+/// A map as this PC holds it once merged, as crosses threads: its document's bytes and the files it names.
+pub struct Merged {
+    pub bytes: Vec<u8>,
+    pub media: Vec<String>,
+}
+
+impl From<&Replica> for Merged {
+    fn from(replica: &Replica) -> Self {
+        Self { bytes: replica.bytes(), media: replica.media().map(str::to_owned).collect() }
+    }
+}
+
 /// Merges the documents other PCs wrote into map `id`'s files, a map no board holds, and gives what this PC then holds.
 /// Nothing is written when nothing is new. Blocking.
-pub(crate) fn merge_files(paths: &Paths, id: &Ref, replicas: &[Replica]) -> Result<Replica> {
+fn merge_files(paths: &Paths, id: &Ref, replicas: &[Replica]) -> Result<Replica> {
     let mut saved = Saved::open(paths, id).context("the map's older state is not taken over")?;
     ensure!(saved.progress.saves() && saved.mine.saves(), "the map's state is of another version");
     let mut changed = false;
@@ -118,9 +136,9 @@ pub(crate) fn merge_files(paths: &Paths, id: &Ref, replicas: &[Replica]) -> Resu
 }
 
 /// `merge_files` for a worker thread, which a `Replica` (it holds `Rc`s) cannot cross: documents go as their bytes.
-pub fn merge_documents(paths: &Paths, id: &Ref, documents: &[Vec<u8>]) -> Result<Vec<u8>> {
+pub fn merge_documents(paths: &Paths, id: &Ref, documents: &[Vec<u8>]) -> Result<Merged> {
     let replicas = documents.iter().map(|bytes| Replica::parse(bytes).map_err(|e| anyhow!("{e}"))).collect::<Result<Vec<_>>>()?;
-    Ok(merge_files(paths, id, &replicas)?.bytes())
+    Ok(Merged::from(&merge_files(paths, id, &replicas)?))
 }
 
 impl Preset {
@@ -257,7 +275,7 @@ mod tests {
         let m = id("m");
         let claim = crate::map::state::claim(&m).unwrap();
         let (theirs, ours) = (pin_doc("a", false).bytes(), claim.merge(&paths, &[pin_doc("a", false).bytes()]).unwrap());
-        assert_eq!(Replica::parse(&ours).unwrap().bytes(), theirs, "what was taken in is what is held");
+        assert_eq!(Replica::parse(&ours.bytes).unwrap().bytes(), theirs, "what was taken in is what is held");
         assert_eq!(names(&Saved::open(&paths, &m).unwrap()), ["a"], "and it is on disk");
         assert!(claim.merge(&paths, &[b"{".to_vec()]).is_err());
         let _ = std::fs::remove_dir_all(dir);

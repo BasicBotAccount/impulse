@@ -88,7 +88,7 @@ impl Render for ResourcesView {
             .child(bar);
         // A quiet row while the sign-in stands and a round has told the store's size: it leads to the SYNC tab.
         let sync = self.sync.read(cx);
-        let stored = sync.stored().filter(|_| sync.connected());
+        let stored = sync.stored().filter(|_| sync.connected()).map(|held| held.maps + held.files);
         let in_drive = stored.map(|bytes| {
             // The caption, then a chevron: where it leads.
             let open = pressable("sync-open", t(cx, key::SETTINGS_SYNC), Variant::Ghost, Role::Neutral, Size::Sm, cx)

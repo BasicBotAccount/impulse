@@ -99,6 +99,8 @@ impl Resources {
                 });
                 let progress = [paths.map_state(), paths.map_data(), paths.map_media()].iter().map(|dir| disk::size(dir)).sum();
                 let mut maps: Vec<MapData> = state::known(&paths)
+                    .inspect_err(|e| log::warn!("the maps' folders not read: {e}"))
+                    .unwrap_or_default()
                     .into_iter()
                     .filter(|known| state::kept(&paths, &known.id))
                     .map(|known| MapData {

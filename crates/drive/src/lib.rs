@@ -12,7 +12,7 @@ mod session;
 #[cfg(test)]
 mod tests;
 
-use std::{path::PathBuf, sync::Arc};
+use std::{io::Read, path::PathBuf, sync::Arc};
 
 use blocking::unblock;
 use futures::{FutureExt, future::BoxFuture};
@@ -59,6 +59,16 @@ impl Cloud for Drive {
     fn quota(&self) -> BoxFuture<'static, Result<Option<u64>, Failure>> {
         let inner = self.0.clone();
         unblock(move || inner.quota()).boxed()
+    }
+
+    fn upload(&self, name: &str, from: PathBuf) -> BoxFuture<'static, Result<Object, Failure>> {
+        let (inner, name) = (self.0.clone(), name.to_owned());
+        unblock(move || inner.upload(&name, &from)).boxed()
+    }
+
+    fn open(&self, handle: &str) -> BoxFuture<'static, Result<Box<dyn Read + Send>, Failure>> {
+        let (inner, handle) = (self.0.clone(), handle.to_owned());
+        unblock(move || inner.stream(&handle)).boxed()
     }
 }
 

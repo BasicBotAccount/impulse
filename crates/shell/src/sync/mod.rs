@@ -14,9 +14,9 @@ use blocking::unblock;
 use client::{
     map::state,
     storage::{Paths, Stored},
-    sync::{self, Cursor, Report, Step},
+    sync::{self, Cursor, Held, Report, Step},
 };
-use gpui_kit::{Context, Entity, Task};
+use gpui_kit::{Context, Entity, EventEmitter, Task};
 use i18n::Key;
 use model::{Cloud, CloudAccount, Consent, Failure, FailureKind, Ref};
 
@@ -83,6 +83,9 @@ enum Health {
     Failed,
 }
 
+/// A round may have brought pictures, clips or icons: what was drawn without them loads again.
+pub struct FilesCame;
+
 /// The store the user's maps are kept in and the account that reaches it, given by the app.
 pub struct CloudSync {
     pub store: Arc<dyn Cloud>,
@@ -106,12 +109,16 @@ pub struct Syncer {
     running: bool,
     /// Where the round that runs is, once it has listed the store.
     progress: Option<Step>,
-    /// When a round last ended well, and what the store held of the maps' documents then.
-    last: Option<(Instant, u64)>,
+    /// When a round last ended well, and what the store held then.
+    last: Option<(Instant, Held)>,
+    /// That round found no room for a file: the files wait, the maps go on.
+    no_room: bool,
     /// What the account may hold, once the store told (none inside: no limit).
     quota: Option<Option<u64>>,
     /// A timer fired while a round ran: the round that ends is followed by another soon.
     again: bool,
+    /// The user asked for a round while one ran: it follows at once.
+    asked: bool,
     /// The cursor, out of here while a round has it.
     cursor: Option<Stored<Cursor>>,
     /// Counts connects and disconnects: a round of an earlier one is dropped.
@@ -125,6 +132,8 @@ pub struct Syncer {
     _consent: Task<()>,
     _timer: Task<()>,
 }
+
+impl EventEmitter<FilesCame> for Syncer {}
 
 impl Syncer {
     pub fn new(
@@ -164,8 +173,10 @@ impl Syncer {
             running: false,
             progress: None,
             last: None,
+            no_room: false,
             quota: None,
             again: false,
+            asked: false,
             cursor: None,
             era: 0,
             due: None,
@@ -192,6 +203,11 @@ impl Syncer {
         self.settings.read(cx).prefs().sync.auto
     }
 
+    /// Pictures and clips go too.
+    pub fn media(&self, cx: &gpui_kit::App) -> bool {
+        self.settings.read(cx).prefs().sync.media
+    }
+
     pub fn refused(&self) -> Option<FailureKind> {
         self.refused
     }
@@ -206,9 +222,14 @@ impl Syncer {
         self.last.map(|(at, _)| at.elapsed())
     }
 
-    /// What the store holds of the maps' documents as the last good round left it; none before one.
-    pub fn stored(&self) -> Option<u64> {
+    /// What the store holds as the last good round left it; none before one.
+    pub fn stored(&self) -> Option<Held> {
         self.last.map(|(_, bytes)| bytes)
+    }
+
+    /// The last good round found no room for a file.
+    pub fn no_room(&self) -> bool {
+        self.no_room
     }
 
     /// What the account may hold; none when unknown or unlimited.
@@ -288,7 +309,8 @@ impl Syncer {
 
     /// Everything of the sign-in that was: its round, its schedule, its pauses.
     fn retire(&mut self) {
-        (self.era, self.running, self.again, self.progress, self.last) = (self.era + 1, false, false, None, None);
+        (self.era, self.running, self.again, self.asked) = (self.era + 1, false, false, false);
+        (self.progress, self.last, self.no_room) = (None, None, false);
         (self.quota, self._quota) = (None, Task::ready(()));
         (self.due, self.blocked, self.failures, self.health, self.refused) = (None, None, 0, Health::Fine, None);
         (self._round, self._timer) = (Task::ready(()), Task::ready(()));
@@ -303,9 +325,13 @@ impl Syncer {
         cx.notify();
     }
 
-    /// SYNC NOW, whatever the choice and the pause after a failure.
+    /// SYNC NOW, whatever the choice and the pause after a failure; asked while a round runs, one follows it.
     pub fn sync_now(&mut self, cx: &mut Context<Self>) {
-        self.run(cx);
+        if self.running {
+            self.asked = true;
+        } else {
+            self.run(cx);
+        }
     }
 
     /// Rounds run by themselves: connected, the sign-in good, none being made, the choice on.
@@ -354,39 +380,59 @@ impl Syncer {
         let Some(email) = self.email.clone().filter(|_| !self.running) else { return };
         (self.running, self.progress, self.due, self._timer) = (true, None, None, Task::ready(()));
         let mut cursor = self.cursor.take().unwrap_or_else(|| Cursor::open(&self.paths, &email));
+        let media = self.media(cx).then(|| self.paths.map_media());
         let (store, maps, paths, era) = (self.store.clone(), self.maps.downgrade(), self.paths.clone(), self.era);
         self._round = cx.spawn(async move |sync, cx| {
-            let local: Vec<Ref> = unblock(move || state::known(&paths)).await.into_iter().map(|known| known.id).collect();
-            let outcome = sync::cycle(&*store, &mut cursor, &local, async |id, replicas, step| {
-                sync.update(cx, |sync, cx| {
-                    sync.progress = Some(step);
-                    cx.notify();
-                })
-                .ok();
-                maps.update(cx, |maps, cx| maps.merge(id, replicas, cx))?.await
-            })
-            .await;
+            let (mut ui, shown) = (cx.clone(), sync.clone());
+            let step = |step| {
+                shown
+                    .update(&mut ui, |sync, cx| {
+                        sync.progress = Some(step);
+                        cx.notify();
+                    })
+                    .ok();
+            };
+            let outcome = match unblock(move || state::known(&paths)).await {
+                Ok(known) => {
+                    let local: Vec<Ref> = known.into_iter().map(|known| known.id).collect();
+                    sync::cycle(&*store, &mut cursor, &local, media, step, async |id, documents| {
+                        maps.update(cx, |maps, cx| maps.merge(id, documents, cx))?.await
+                    })
+                    .await
+                }
+                // A map left out would leave this PC's bundle too.
+                Err(e) => {
+                    log::warn!("the maps' folders not read: {e}");
+                    Err(Failure::new(FailureKind::Internal))
+                }
+            };
             sync.update(cx, |sync, cx| sync.finished(era, cursor, outcome, cx)).ok();
         });
         cx.notify();
     }
 
-    fn finished(&mut self, era: u64, cursor: Stored<Cursor>, outcome: Result<Report, Failure>, cx: &mut Context<Self>) {
+    fn finished(&mut self, era: u64, mut cursor: Stored<Cursor>, outcome: Result<Report, Failure>, cx: &mut Context<Self>) {
         // Another sign-in came since: this round's word is about a store that is no longer the one.
         if era != self.era {
             return;
         }
+        // A tiny file, saved here so that no sign-in can come between the check and the write.
+        cursor.flush();
         (self.cursor, self.running, self.progress) = (Some(cursor), false, None);
         let again = std::mem::take(&mut self.again);
+        // A round cut short may have brought files before it ended.
+        if !matches!(&outcome, Ok(report) if report.fetched == 0) {
+            cx.emit(FilesCame);
+        }
         // A map that failed to merge or save is not synced, whatever the rest did: it is tried again soon.
         let outcome = outcome.map(|report| {
             log::debug!("sync round: {report:?}");
-            (report.failed, report.stored)
+            (report.failed, report.stored, report.full)
         });
         match outcome {
-            Ok((0, stored)) => {
+            Ok((0, stored, full)) => {
                 (self.health, self.failures, self.blocked) = (Health::Fine, 0, None);
-                self.last = Some((Instant::now(), stored));
+                (self.last, self.no_room) = (Some((Instant::now(), stored)), full);
                 self.ask_quota(cx);
                 self.arm(if again { Duration::from_secs(2) } else { EVERY }, cx);
             }
@@ -406,6 +452,10 @@ impl Syncer {
                     _ => self.paused(Health::Failed, Duration::from_secs(300), cx),
                 }
             }
+        }
+        // Asked for while this one ran: it follows now, whatever the choice of rounds by themselves.
+        if std::mem::take(&mut self.asked) && self.health != Health::SignedOut {
+            self.run(cx);
         }
         cx.notify();
     }

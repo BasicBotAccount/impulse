@@ -28,7 +28,7 @@ const PAGE: usize = 2;
 #[derive(Default)]
 struct Store {
     files: Vec<(String, String, Vec<u8>)>,
-    /// The upload sessions: their path to the object they replace and the name.
+    /// The upload sessions: their path to the object they replace, if any, and its name.
     sessions: HashMap<String, (Option<String>, String)>,
     made: u32,
     /// The access token that is honored: `access-<generation>`.
@@ -40,6 +40,8 @@ struct Store {
     no_address: bool,
     /// The next calls answered 429.
     busy: u32,
+    /// The next uploads' bodies answered 429 once read, their sessions kept.
+    busy_body: u32,
     calls: Vec<String>,
 }
 
@@ -115,29 +117,44 @@ fn respond(store: &mut Store, request: &Request, base: &str) -> Response {
             if store.full {
                 return Response::json(403, &json!({ "error": { "errors": [{ "reason": "storageQuotaExceeded" }] } }));
             }
-            let replace = rest("/upload/drive/v3/files/");
-            if replace.as_ref().is_some_and(|id| !store.files.iter().any(|file| &file.0 == id)) {
-                return missing();
-            }
-            let meta: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
             store.made += 1;
-            let session = format!("/session/{}", store.made);
-            store.sessions.insert(session.clone(), (replace, meta["name"].as_str().unwrap().to_owned()));
-            Response::status(200).with("Location", &format!("{base}{session}"))
-        }
-        "PUT" if let Some((replace, name)) = store.sessions.remove(request.path()) => {
-            let file = match replace {
-                Some(id) => {
-                    let file = store.files.iter_mut().find(|file| file.0 == id).unwrap();
-                    file.2.clone_from(&request.body);
-                    file.clone()
-                }
-                None => {
-                    let file = (format!("id{}", store.made), name, request.body.clone());
+            match (request.query("uploadType").as_deref(), rest("/upload/drive/v3/files/")) {
+                (Some("media"), Some(id)) => match store.files.iter_mut().find(|file| file.0 == id) {
+                    Some(file) => {
+                        file.2.clone_from(&request.body);
+                        Response::json(200, &file_json(file))
+                    }
+                    None => missing(),
+                },
+                (Some("multipart"), None) => {
+                    let (meta, content) = request.parts();
+                    let file = (format!("id{}", store.made), meta["name"].as_str().unwrap().to_owned(), content);
                     store.files.push(file.clone());
-                    file
+                    Response::json(200, &file_json(&file))
                 }
-            };
+                (Some("resumable"), over) => {
+                    let name = match &over {
+                        Some(id) => match store.files.iter().find(|file| file.0 == *id) {
+                            Some(file) => file.1.clone(),
+                            None => return missing(),
+                        },
+                        None => serde_json::from_slice::<serde_json::Value>(&request.body).unwrap()["name"].as_str().unwrap().to_owned(),
+                    };
+                    let session = format!("/session/{}", store.made);
+                    store.sessions.insert(session.clone(), (over, name));
+                    Response::status(200).with("Location", &format!("{base}{session}"))
+                }
+                _ => Response::status(400),
+            }
+        }
+        "PUT" if store.busy_body > 0 && store.sessions.contains_key(request.path()) => {
+            store.busy_body -= 1;
+            Response::status(429)
+        }
+        "PUT" if let Some((over, name)) = store.sessions.remove(request.path()) => {
+            let file = (over.unwrap_or_else(|| format!("id{}", store.made)), name, request.body.clone());
+            store.files.retain(|kept| kept.0 != file.0);
+            store.files.push(file.clone());
             Response::json(200, &file_json(&file))
         }
         _ => missing(),
@@ -236,14 +253,22 @@ fn objects_list_across_pages_and_are_read_replaced_and_deleted() {
     let put = |name: &str, bytes: &[u8], replace: Option<&str>| block_on(rig.drive.put(name, bytes.to_vec(), replace)).unwrap();
     let (a, b, c) = (put("a.json", b"one", None), put("b.json", b"two", None), put("a.json", b"three", None));
     assert_ne!(a.handle, c.handle, "a name repeats, the handle tells them apart");
+    assert_eq!((rig.calls("POST /upload/drive/v3/files"), a.name.as_str()), (3, "a.json"), "one request each");
     assert_eq!(block_on(rig.drive.list()).unwrap().len(), 3);
     assert_eq!(rig.calls("GET /drive/v3/files"), 2, "two pages");
     assert_eq!(block_on(rig.drive.get(&b.handle)).unwrap(), b"two");
 
-    let replaced = put("b.json", b"two!!", Some(&b.handle));
-    assert_eq!((replaced.handle.as_str(), replaced.size), (b.handle.as_str(), 5));
+    let replaced = put("other.json", b"two!!", Some(&b.handle));
+    assert_eq!((replaced.handle.as_str(), replaced.name.as_str(), replaced.size), (b.handle.as_str(), "b.json", 5), "the name stays");
+    assert_eq!(rig.calls(&format!("PATCH /upload/drive/v3/files/{}", b.handle)), 1);
     assert_ne!(replaced.checksum, b.checksum);
     assert_eq!(block_on(rig.drive.get(&b.handle)).unwrap(), b"two!!");
+    // Past Google's bound for one request: through a session over the same object.
+    let large = vec![b'x'; (5 << 20) + 1];
+    assert_eq!(put("b.json", &large, Some(&b.handle)).handle, b.handle);
+    assert_eq!(rig.calls(&format!("PATCH /upload/drive/v3/files/{}", b.handle)), 2);
+    assert_eq!(rig.calls(&format!("PUT /session/{}", rig.store.lock().unwrap().made)), 1);
+    assert_eq!(block_on(rig.drive.get(&b.handle)).unwrap(), large);
 
     block_on(rig.drive.delete(&a.handle)).unwrap();
     block_on(rig.drive.delete(&a.handle)).unwrap();
@@ -251,6 +276,39 @@ fn objects_list_across_pages_and_are_read_replaced_and_deleted() {
     assert_eq!(put("gone.json", b"x", Some("missing")).name, "gone.json", "an object that is gone is made again");
     assert_eq!(block_on(rig.drive.get("missing")).unwrap_err().kind, FailureKind::NotFound);
     assert_eq!(block_on(rig.drive.quota()).unwrap(), Some(15 << 30));
+}
+
+#[test]
+fn a_file_goes_up_in_one_request_and_comes_down_as_a_stream() {
+    let rig = Rig::new("stream", true);
+    let file = rig.file.with_file_name("clip.mp4");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, b"clip bytes").unwrap();
+    let sent = block_on(rig.drive.upload("f-clip.mp4", file.clone())).unwrap();
+    assert_eq!((sent.name.as_str(), sent.size), ("f-clip.mp4", 10));
+    assert_eq!(rig.store.lock().unwrap().calls, ["POST /token", "POST /upload/drive/v3/files"]);
+    let mut read = Vec::new();
+    block_on(rig.drive.open(&sent.handle)).unwrap().read_to_end(&mut read).unwrap();
+    assert_eq!(read, b"clip bytes");
+
+    assert_eq!(block_on(rig.drive.open("missing")).err().unwrap().kind, FailureKind::NotFound);
+    let gone = block_on(rig.drive.upload("f-gone.mp4", file.with_file_name("gone.mp4"))).unwrap_err();
+    assert_eq!(gone.kind, FailureKind::NotFound, "a file not there is not the store's failure");
+}
+
+#[test]
+fn bytes_holding_the_parts_boundary_go_through_a_session_whole_again_on_a_retry() {
+    let rig = Rig::new("session", true);
+    let file = rig.file.with_file_name("odd.png");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let bytes = format!("before {} after", crate::files::BOUNDARY).into_bytes();
+    fs::write(&file, &bytes).unwrap();
+    rig.store.lock().unwrap().busy_body = 1;
+    let sent = block_on(rig.drive.upload("f-odd.png", file)).unwrap();
+    assert_eq!(rig.calls("POST /upload/drive/v3/files"), 1, "the session");
+    assert_eq!(rig.calls(&format!("PUT /session/{}", rig.store.lock().unwrap().made)), 2, "the body went twice");
+    let kept = rig.store.lock().unwrap().files.iter().find(|file| file.0 == sent.handle).unwrap().2.clone();
+    assert_eq!(kept, bytes, "the second time whole, from the start");
 }
 
 #[test]

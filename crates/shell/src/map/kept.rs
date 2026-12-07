@@ -63,6 +63,11 @@ impl KeptPictures {
         }
     }
 
+    /// Files came (sync): a wanted picture that failed loads again.
+    pub fn arrived(&mut self, cx: &mut Context<Self>) {
+        self.settle(cx);
+    }
+
     fn settle(&mut self, cx: &mut Context<Self>) {
         let wanted: FxHashSet<&Rc<str>> = self.wants.values().flat_map(|(_, names)| names).collect();
         self.slots.retain(|name, slot| wanted.contains(name) && !matches!(slot, Slot::Failed));

@@ -52,6 +52,13 @@ impl Board {
         Some(icon)
     }
 
+    /// Files came from another PC: My icons that did not load load again.
+    pub fn files_came(&self, cx: &mut Context<Self>) {
+        let Some((icons, _)) = &self.icons else { return };
+        icons.update(cx, |icons, _| icons.retry());
+        self.want_icons(cx);
+    }
+
     /// My icons' pictures, for a copy just shown or a state another board changed.
     pub(super) fn want_icons(&self, cx: &mut Context<Self>) {
         let Some((icons, _)) = &self.icons else { return };

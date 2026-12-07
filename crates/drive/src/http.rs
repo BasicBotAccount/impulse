@@ -35,7 +35,15 @@ pub(crate) fn failed(kind: FailureKind, detail: impl Into<String>) -> Failure {
 
 /// Makes a request and reads its answer, whatever the status; only a call that did not get through fails.
 pub(crate) fn run(request: impl FnOnce(&Agent) -> Result<Answer, ureq::Error>) -> Result<Reply, Failure> {
-    let mut answer = request(&AGENT).map_err(unreachable)?;
+    read(send(request)?)
+}
+
+/// Makes a request; its body is the caller's to read.
+pub(crate) fn send(request: impl FnOnce(&Agent) -> Result<Answer, ureq::Error>) -> Result<Answer, Failure> {
+    request(&AGENT).map_err(unreachable)
+}
+
+pub(crate) fn read(mut answer: Answer) -> Result<Reply, Failure> {
     let status = answer.status().as_u16();
     let location = answer.headers().get("location").and_then(|value| value.to_str().ok()).map(str::to_owned);
     let body = answer.body_mut().with_config().limit(MAX_BODY).read_to_vec().map_err(unreachable)?;

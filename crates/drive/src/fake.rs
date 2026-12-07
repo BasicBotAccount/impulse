@@ -30,9 +30,24 @@ impl Request {
         url::form_urlencoded::parse(&self.body).into_owned().collect()
     }
 
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(kept, _)| kept.eq_ignore_ascii_case(name)).map(|(_, value)| value.as_str())
+    }
+
     pub fn bearer(&self) -> Option<&str> {
-        let (_, value) = self.headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("authorization"))?;
-        value.strip_prefix("Bearer ")
+        self.header("authorization")?.strip_prefix("Bearer ")
+    }
+
+    /// A one-request upload's metadata and content.
+    pub fn parts(&self) -> (Value, Vec<u8>) {
+        let boundary = format!("--{}", self.header("content-type").unwrap().split_once("boundary=").unwrap().1);
+        let body = &self.body;
+        let find = |from: usize, needle: &[u8]| from + body[from..].windows(needle.len()).position(|window| window == needle).unwrap();
+        let meta = find(0, b"\r\n\r\n") + 4;
+        let meta_end = find(meta, format!("\r\n{boundary}").as_bytes());
+        let content = find(meta_end, b"\r\n\r\n") + 4;
+        let content_end = find(content, format!("\r\n{boundary}--").as_bytes());
+        (serde_json::from_slice(&body[meta..meta_end]).unwrap(), body[content..content_end].to_vec())
     }
 }
 

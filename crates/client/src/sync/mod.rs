@@ -1,146 +1,199 @@
-//! Keeping a map's state the same on the user's PCs, through a store of named objects (`model::Cloud`).
+//! Keeping the user's maps the same on their PCs, through a store of named objects (`model::Cloud`).
 //!
-//! Each PC writes one object per map, `m-<key>.<device>.json`, holding all it knows (the others' merged in), and only
-//! it writes it; it reads the others' and merges them in. So two PCs never write the same object, and what one has
-//! that the store lacks comes back with its next round. No GPUI: where a map's state lives while it is held is the
-//! caller's, who merges through the closure it gives `cycle`.
+//! Each PC writes one object holding all it knows of every map (the others' merged in), and only it writes it (`bundle`);
+//! it reads the others' and merges them in. So two PCs never write the same object, and what one has that the store
+//! lacks comes back with its next round. No GPUI: where a map's state lives while it is held is the caller's, who merges
+//! through the closure it gives `cycle`.
 
+mod bundle;
 mod cursor;
+mod files;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    path::PathBuf,
+    time::Instant,
+};
 
+use blocking::unblock;
 use model::{Cloud, Failure, Object, Ref};
-use sha2::{Digest, Sha256};
 
 pub use self::cursor::Cursor;
 use self::cursor::Skipped;
 use crate::{
-    map::state::{Replica, Unread},
-    storage::{Stored, hex},
+    map::state::{Merged, Unread},
+    storage::Stored,
 };
 
-/// The most a document may weigh to be read: it is bytes of a file another PC wrote.
-const MAX_DOCUMENT: u64 = 32 << 20;
-/// What a skipped document was read by: a newer build may read what this one cannot.
+/// What a skipped object was read by: a newer build may read what this one cannot.
 const BUILD: &str = env!("CARGO_PKG_VERSION");
 
 /// What a round did.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Report {
-    /// Maps that took in documents.
+    /// Maps that took in another PC's.
     pub merged: usize,
-    /// Documents this PC wrote.
+    /// This PC's maps written.
     pub pushed: usize,
-    /// Documents of a newer format than this build reads: left as they are.
+    /// Bundles of a newer format than this build reads: left as they are.
     pub newer: usize,
+    /// Bundles, maps in them and files not taken for what they are.
     pub damaged: usize,
-    /// Maps whose merge failed here; the round went on.
+    /// Maps whose merge failed here, and files not brought or sent but by a lost connection; the round went on.
     pub failed: usize,
-    /// What the store holds of the maps' documents, in bytes, as this round leaves it.
-    pub stored: u64,
+    /// Files brought from the store and sent to it.
+    pub fetched: usize,
+    pub sent: usize,
+    /// The store had no room for a file: the files wait, the maps went.
+    pub full: bool,
+    /// What the store holds, as this round leaves it.
+    pub stored: Held,
 }
 
-/// Where a round is: the map it is at, of those it goes through.
+/// Bytes the store holds, by kind.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Held {
+    /// The PCs' bundles of maps.
+    pub maps: u64,
+    /// The pictures, clips and icons they name.
+    pub files: u64,
+}
+
+/// Where a round is, once it read the store.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Step {
-    pub done: usize,
-    pub of: usize,
+pub enum Step {
+    /// Merging the maps: the one it is at, of all.
+    Maps { done: usize, of: usize },
+    /// Moving the files: those done with (moved or left), of all.
+    Files { done: usize, of: usize },
+    /// Writing this PC's maps.
+    Writing,
 }
 
-/// A map's name in the store: the same on every PC, whatever the folder is called.
-pub fn key(map: &Ref) -> String {
-    hex(&Sha256::digest(map.to_string().as_bytes())[..16])
-}
-
-fn object_name(key: &str, device: &str) -> String {
-    format!("m-{key}.{device}.json")
-}
-
-/// The map's key and the PC that wrote it.
-fn parse_name(name: &str) -> Option<(&str, &str)> {
-    let (key, device) = name.strip_prefix("m-")?.strip_suffix(".json")?.split_once('.')?;
-    let hexed = |text: &str, len: usize| text.len() == len && text.bytes().all(|byte| byte.is_ascii_hexdigit());
-    (hexed(key, 32) && hexed(device, 8)).then_some((key, device))
-}
-
-/// What a map's documents in the store gave this round.
+/// The bundles a round read, seen once all their maps merged: handle, checksum and their maps (as `Ref` text).
 #[derive(Default)]
 struct Pulled {
-    replicas: Vec<Replica>,
-    /// Their objects' handles and checksums: seen, once merged.
-    seen: Vec<(String, String)>,
-    /// This PC's own document is of a newer format: it is not written over.
+    read: Vec<(String, String, Vec<String>)>,
+    /// This PC's own bundle is of a newer format: it is not written over.
     own_newer: bool,
 }
 
-/// One round: every document of every map here or in the store, merged by `merge` (given the map, the documents new
-/// since the last round and where the round is, it answers what this PC then holds of it), and this PC's own written when
-/// it changed. `local` names the maps this PC has something of. A store that cannot be reached ends the round.
+/// One round: the bundles new since the last are read and each map merged by `merge` (given the map and its documents
+/// new since the last round, it answers what this PC then holds of it), the files the maps name that one side lacks moved
+/// when `media` (their folder) is given and those none names swept, then this PC's bundle written when it changed. `local` names the maps this PC
+/// has something of; `step` hears where the round is. A store that cannot be reached ends the round; one with no room
+/// for a file sends no more files, and the maps still go. The cursor changes in memory only: the caller saves it.
 pub async fn cycle(
     cloud: &dyn Cloud,
     cursor: &mut Stored<Cursor>,
     local: &[Ref],
-    mut merge: impl AsyncFnMut(Ref, Vec<Replica>, Step) -> anyhow::Result<Replica>,
+    media: Option<PathBuf>,
+    mut step: impl FnMut(Step),
+    mut merge: impl AsyncFnMut(Ref, Vec<Vec<u8>>) -> anyhow::Result<Merged>,
 ) -> Result<Report, Failure> {
-    let mut report = Report::default();
-    // By the map's key: its id when this PC has it, and its objects in the store.
-    let mut maps: BTreeMap<String, (Option<Ref>, Vec<Object>)> = local.iter().map(|id| (key(id), (Some(id.clone()), Vec::new()))).collect();
+    let mut laps = vec![Instant::now()];
+    let (mut report, own) = (Report::default(), bundle::name(&cursor.device));
+    let (mut bundles, mut there) = (Vec::new(), HashMap::<String, Vec<Object>>::new());
     for object in cloud.list().await? {
-        let Some((key, _)) = parse_name(&object.name) else { continue };
-        report.stored += object.size;
-        maps.entry(key.to_owned()).or_default().1.push(object);
+        if bundle::is_name(&object.name) {
+            report.stored.maps += object.size;
+            bundles.push(object);
+        } else if let Some(name) = files::parse_name(&object.name) {
+            report.stored.files += object.size;
+            there.entry(name.to_owned()).or_default().push(object);
+        }
     }
+    laps.push(Instant::now());
+    // By the map's `Ref` text: the map and its documents new since the last round.
+    let mut maps: BTreeMap<String, (Ref, Vec<Vec<u8>>)> = local.iter().map(|id| (id.to_string(), (id.clone(), Vec::new()))).collect();
+    let Pulled { read, own_newer } = pull(cloud, &bundles, &own, cursor, &mut maps, &mut report).await?;
+    laps.push(Instant::now());
+
     let of = maps.len();
-    for (done, (key, (known, objects))) in maps.into_iter().enumerate() {
-        let Pulled { replicas, seen, own_newer } = pull(cloud, &objects, &key, cursor, &mut report).await?;
-        // A map only the store has is named by what it says of itself.
-        let Some(id) = known.or_else(|| replicas.iter().find_map(Replica::map)) else { continue };
-        let ours = match merge(id, replicas, Step { done, of }).await {
-            Ok(ours) => ours,
+    let (mut ours, mut named, mut failed) = (Vec::with_capacity(of), BTreeSet::new(), BTreeSet::new());
+    for (done, (text, (id, documents))) in maps.into_iter().enumerate() {
+        step(Step::Maps { done, of });
+        let took = !documents.is_empty();
+        match merge(id, documents).await {
+            Ok(merged) => {
+                report.merged += usize::from(took);
+                named.extend(merged.media);
+                ours.push(merged.bytes);
+            }
             Err(e) => {
                 log::warn!("a map's documents not merged: {e:#}");
                 report.failed += 1;
-                continue;
+                failed.insert(text);
             }
-        };
-        // Written to disk by now: these are taken in for good.
-        if !seen.is_empty() {
-            report.merged += 1;
-            cursor.edit(|cursor| cursor.seen.extend(seen));
-        }
-        if !own_newer {
-            push(cloud, &objects, &key, cursor, &ours, &mut report).await?;
         }
     }
+    // On disk by now: taken in for good, unless a map of theirs was not.
+    let seen: Vec<_> = read.into_iter().filter(|(.., held)| held.iter().all(|map| !failed.contains(map))).collect();
+    if !seen.is_empty() {
+        cursor.get_mut().seen.extend(seen.into_iter().map(|(handle, checksum, _)| (handle, checksum)));
+    }
+    laps.push(Instant::now());
+
+    // No map names a file only when every PC's were taken in whole.
+    let whole = failed.is_empty() && report.newer == 0 && report.damaged == 0;
+    let unnamed: Vec<Object> = there.iter().filter(|(name, _)| !named.contains(*name)).flat_map(|(_, copies)| copies.clone()).collect();
+    // Before the maps that name them: another PC finds them as it reads those.
+    if let Some(dir) = media {
+        files::carry(cloud, cursor, dir, there, named, &mut report, |done, of| step(Step::Files { done, of })).await?;
+    }
+    laps.push(Instant::now());
+    // Without a map that did not merge, the bundle would leave it out until the next round.
+    if !own_newer && failed.is_empty() && !ours.is_empty() {
+        push(cloud, &bundles, &own, cursor, ours, &mut step, &mut report).await?;
+    }
+    // After the push: this PC's last bundle may name a file until it is written over.
+    files::sweep(cloud, cursor, unnamed, whole && report.failed == 0, &mut report).await?;
+    laps.push(Instant::now());
+    let took: Vec<u128> = laps.windows(2).map(|lap| (lap[1] - lap[0]).as_millis()).collect();
+    log::debug!("sync round: list, read, merge, files, write took {took:?} ms");
     Ok(report)
 }
 
-/// The documents among the map's `objects` that changed since they were last merged, this PC's own included (an older
-/// build's, or a repeated one, may hold what it lacks).
+/// Reads the bundles among `bundles` that changed since they were last merged, this PC's own included (an older build's,
+/// or a repeated one, may hold what it lacks), into `maps`.
 async fn pull(
     cloud: &dyn Cloud,
-    objects: &[Object],
-    key: &str,
+    bundles: &[Object],
+    own: &str,
     cursor: &mut Stored<Cursor>,
+    maps: &mut BTreeMap<String, (Ref, Vec<Vec<u8>>)>,
     report: &mut Report,
 ) -> Result<Pulled, Failure> {
-    let own = object_name(key, &cursor.device);
     let mut pulled = Pulled::default();
-    let mut skipped = Vec::new();
-    for object in objects.iter().filter(|object| cursor.seen.get(&object.handle) != Some(&object.checksum)) {
+    let changed: Vec<&Object> = bundles.iter().filter(|object| cursor.seen.get(&object.handle) != Some(&object.checksum)).collect();
+    for object in changed {
         let newer = match cursor.skipped.get(&object.handle) {
             Some(before) if before.checksum == object.checksum && before.build == BUILD => before.newer,
-            _ => match read(cloud, object, key).await? {
-                Ok(replica) => {
-                    pulled.replicas.push(replica);
-                    pulled.seen.push((object.handle.clone(), object.checksum.clone()));
+            _ => match read(cloud, object).await? {
+                Ok(opened) => {
+                    report.damaged += opened.damaged;
+                    let mut held = Vec::with_capacity(opened.maps.len());
+                    for (id, document) in opened.maps {
+                        let text = id.to_string();
+                        maps.entry(text.clone()).or_insert_with(|| (id, Vec::new())).1.push(document);
+                        held.push(text);
+                    }
+                    // One with a damaged map is read again each round: what that map names is unknown.
+                    if opened.damaged == 0 {
+                        pulled.read.push((object.handle.clone(), object.checksum.clone(), held));
+                    }
                     continue;
                 }
                 Err(unread) => {
+                    if let Unread::Damaged(why) = &unread {
+                        log::warn!("a bundle of the store not read: {why}");
+                    }
                     let newer = unread == Unread::Newer;
-                    skipped.push((object.handle.clone(), Skipped { checksum: object.checksum.clone(), build: BUILD.to_owned(), newer }));
+                    // Not fetched again until its bytes or this build change.
+                    let skipped = Skipped { checksum: object.checksum.clone(), build: BUILD.to_owned(), newer };
+                    cursor.get_mut().skipped.insert(object.handle.clone(), skipped);
                     newer
                 }
             },
@@ -151,61 +204,57 @@ async fn pull(
         }
         pulled.own_newer |= newer && object.name == own;
     }
-    // Not fetched again until their bytes or this build change.
-    if !skipped.is_empty() {
-        cursor.edit(|cursor| cursor.skipped.extend(skipped));
-    }
     Ok(pulled)
 }
 
-/// What `object` says of map `key`; a damaged one is logged.
-async fn read(cloud: &dyn Cloud, object: &Object, key: &str) -> Result<Result<Replica, Unread>, Failure> {
-    let replica = if object.size > MAX_DOCUMENT {
-        Err(Unread::Damaged(format!("{} bytes, past the bound", object.size)))
-    } else {
-        Replica::parse(&cloud.get(&object.handle).await?).and_then(|replica| match replica.map() {
-            Some(map) if self::key(&map) == key => Ok(replica),
-            _ => Err(Unread::Damaged("another map's".to_owned())),
-        })
-    };
-    if let Err(Unread::Damaged(why)) = &replica {
-        log::warn!("a document of the store not read: {why}");
+/// What the bundle `object` holds, unpacked off this thread.
+async fn read(cloud: &dyn Cloud, object: &Object) -> Result<Result<bundle::Opened, Unread>, Failure> {
+    if object.size > bundle::MAX_BUNDLE {
+        return Ok(Err(Unread::Damaged(format!("{} bytes, past the bound", object.size))));
     }
-    Ok(replica)
+    let packed = cloud.get(&object.handle).await?;
+    Ok(unblock(move || bundle::open(&packed)).await)
 }
 
-/// This PC's document of the map `key`, written unless the store already has these bytes from it. `objects`: the map's
-/// in the store.
+/// This PC's bundle `name` of the maps `ours`, written unless the store already has it, and its repeats removed.
+/// `bundles`: the store's.
 async fn push(
     cloud: &dyn Cloud,
-    objects: &[Object],
-    key: &str,
+    bundles: &[Object],
+    name: &str,
     cursor: &mut Stored<Cursor>,
-    ours: &Replica,
+    ours: Vec<Vec<u8>>,
+    step: &mut impl FnMut(Step),
     report: &mut Report,
 ) -> Result<(), Failure> {
-    let name = object_name(key, &cursor.device);
-    let own: Vec<&Object> = objects.iter().filter(|object| object.name == name).collect();
-    let bytes = ours.bytes();
-    let digest = hex(&Sha256::digest(&bytes));
-    if !own.is_empty() && cursor.pushed.get(key) == Some(&digest) {
-        return Ok(());
+    let own: Vec<&Object> = bundles.iter().filter(|object| object.name == name).collect();
+    let last = (!own.is_empty()).then(|| cursor.written.clone());
+    match unblock(move || bundle::pack(&ours, last.as_deref())).await {
+        Ok(Some((digest, packed))) => {
+            step(Step::Writing);
+            let first = own.first();
+            let written = cloud.put(name, packed, first.map(|object| object.handle.as_str())).await?;
+            report.pushed += 1;
+            report.stored.maps = report.stored.maps.saturating_sub(first.map_or(0, |object| object.size)) + written.size;
+            // What was just written is not read back as another PC's.
+            let cursor = cursor.get_mut();
+            cursor.written = digest;
+            cursor.seen.insert(written.handle, written.checksum);
+        }
+        Ok(None) => {}
+        // The others would refuse it whole: the last one written stays.
+        Err(why) => {
+            log::warn!("this PC's maps not written: {why}");
+            report.failed += 1;
+            return Ok(());
+        }
     }
-    let written = cloud.put(&name, bytes, own.first().map(|object| object.handle.as_str())).await?;
-    // A name made twice, by a write whose answer was lost: their documents were merged, one stays.
-    let mut replaced = own.first().map_or(0, |object| object.size);
+    // A name made twice, by a write whose answer was lost: their maps were merged, one stays.
     for extra in own.iter().skip(1) {
         match cloud.delete(&extra.handle).await {
-            Ok(()) => replaced += extra.size,
+            Ok(()) => report.stored.maps = report.stored.maps.saturating_sub(extra.size),
             Err(e) => log::warn!("a repeated object of the store not removed: {e}"),
         }
     }
-    report.pushed += 1;
-    report.stored = report.stored.saturating_sub(replaced) + written.size;
-    // What was just written is not read back as another PC's.
-    cursor.edit(|cursor| {
-        cursor.pushed.insert(key.to_owned(), digest);
-        cursor.seen.insert(written.handle, written.checksum);
-    });
     Ok(())
 }

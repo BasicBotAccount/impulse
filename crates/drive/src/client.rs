@@ -146,13 +146,19 @@ impl Inner {
     /// A call of the sign-in `epoch` names with its access token: renewed once on a 401, retried after a pause while the
     /// service is busy.
     pub fn call(&self, epoch: u64, request: impl Fn(&Agent, &str) -> Result<Answer, ureq::Error>) -> Result<Reply, Failure> {
+        http::read(self.answer(epoch, request)?)
+    }
+
+    /// `call`, its good answer's body unread: the caller streams it.
+    pub fn answer(&self, epoch: u64, request: impl Fn(&Agent, &str) -> Result<Answer, ureq::Error>) -> Result<Answer, Failure> {
         let (mut renewed, mut waits) = (false, self.service.retry_ms.iter());
         loop {
             let token = self.token(epoch)?;
-            let reply = http::run(|agent| request(agent, &token))?;
-            if (200..300).contains(&reply.status) {
-                return Ok(reply);
+            let answer = http::send(|agent| request(agent, &token))?;
+            if answer.status().is_success() {
+                return Ok(answer);
             }
+            let reply = http::read(answer)?;
             if reply.status == 401 && !renewed {
                 renewed = true;
                 let mut state = lock(&self.state);
