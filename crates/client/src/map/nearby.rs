@@ -6,7 +6,8 @@ use std::time::Duration;
 use model::Point;
 use serde::{Deserialize, Serialize};
 
-/// A metre in plane fractions: 25 m is 2.5e-3 of the plane on a typical map.
+/// About a metre as a share of the map plane (right on a 10 km map): a share holds on any engine, whose units may be
+/// metres or centimetres, so the radius is told as approximate.
 const PER_METRE: f64 = 1e-4;
 
 /// What the user may pick for `Settings::hide_after`, in seconds; 0 keeps the popup.
