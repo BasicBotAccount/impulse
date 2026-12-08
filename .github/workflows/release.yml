@@ -49,7 +49,10 @@ jobs:
       - name: Build
         env:
           IMPULSE_GOOGLE_CLIENT_SECRET: ${{ secrets.IMPULSE_GOOGLE_CLIENT_SECRET }}
-        run: cargo build --release
+        run: |
+          # A secret saved with a BOM or a space still builds, and Google refuses it (invalid_client).
+          if ($env:IMPULSE_GOOGLE_CLIENT_SECRET -cnotmatch '^GOCSPX-[A-Za-z0-9_-]+\z') { throw 'IMPULSE_GOOGLE_CLIENT_SECRET is not a bare GOCSPX- secret' }
+          cargo build --release
 
       - name: Publish
         shell: pwsh
