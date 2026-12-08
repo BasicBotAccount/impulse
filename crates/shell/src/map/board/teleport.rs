@@ -36,6 +36,11 @@ impl Board {
         self.abilities().teleport && map.teleport
     }
 
+    /// Whether TELEPORT HEIGHT raises a teleport on `map`: only a frame names the up axis.
+    pub fn lifts(&self, map: &Map) -> bool {
+        self.teleports(map) && map.frame.is_some()
+    }
+
     /// A run's own, the minimap's board knowing no other.
     fn abilities(&self) -> Abilities {
         self.run.as_ref().map_or(self.abilities, |run| Abilities { location: run.tracker.is_some(), teleport: run.teleport })
@@ -135,12 +140,11 @@ impl Board {
         }
     }
 
-    /// Moves the player to a height the map gives, raised by the lift.
+    /// Moves the player to a height the map gives, raised by the lift where the map knows which way is up.
     pub fn teleport(&mut self, to: [f64; 3], cx: &mut Context<Self>) {
-        // A map teleports only with a frame.
         let Load::Ready(map) = &self.map else { return };
-        let Some(frame) = &map.frame else { return };
-        self.teleport_exact(frame.raised(to, self.lift), cx);
+        let to = map.frame.as_ref().map_or(to, |frame| frame.raised(to, self.lift));
+        self.teleport_exact(to, cx);
     }
 
     /// Moves the player to where a player stood: no lift.

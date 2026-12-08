@@ -49,7 +49,7 @@ The map's model, the modal, the minimap and their parts. The `Tracker` and the `
 - The `Tracker` asks only while a `Lease` is held or a `next_fix` waited for, one question at a time. The board holds its lease only while open with a tracker and a map with a `Frame`. The minimap follows a record's maps only.
 
 ## Rules
-- What needs the trainer to place the player or teleport shows only where the open game's copy can (`Board::tracks`, `teleports`) and works only while the game runs (`Board::running`), saying why. TELEPORT HEIGHT and TELEPORTABLE ONLY work without a run.
+- What needs the trainer to place the player or teleport shows only where the open game's copy can (`Board::tracks`, `teleports`) and works only while the game runs (`Board::running`), saying why. TELEPORT HEIGHT and TELEPORTABLE ONLY work without a run. A map without a `Frame` teleports to a pin's own position only, unraised: TELEPORT HEIGHT shows only with one (`Board::lifts`).
 - The map's keys are fixed (`keys.rs`): Escape, Ctrl+F, Ctrl+B anywhere in it; the rest only on the canvas's layer, so a field never takes them. Escape closes the top thing first (menus, card, group, search, compare, then the map).
 - A right-click menu row names itself (`MenuTarget`); each item is offered only while it changes something; a delete asks first (`ui::dialog::ask`).
 - The camera turns about the view's middle (`Camera::angle`, kept per map): tiles are laid upright and drawn under one turn (`paint_image_transformed`, D3D11 only), pins, labels and regions stay upright through `to_view`. Ctrl or middle-button drag, Q/E and N turn the big map; the minimap turns with the heading only while `LiveMap::heading_up`, asking for every tile of its circle.
