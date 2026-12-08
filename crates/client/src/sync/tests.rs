@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::{
-    map::state::{PinEdit, Saved, merge_documents, tests::id},
+    map::state::{PinEdit, Saved, merge_files, tests::id},
     storage::{Paths, hex},
 };
 
@@ -35,7 +35,7 @@ struct Fake {
     /// No room for a file.
     full: Arc<Mutex<bool>>,
     puts: Arc<AtomicUsize>,
-    gets: Arc<AtomicUsize>,
+    opens: Arc<AtomicUsize>,
     made: Arc<AtomicUsize>,
 }
 
@@ -52,13 +52,6 @@ impl Fake {
 impl Cloud for Fake {
     fn list(&self) -> BoxFuture<'static, Result<Vec<Object>, Failure>> {
         self.answer(|objects| objects.iter().map(|(object, _)| object.clone()).collect())
-    }
-
-    fn get(&self, handle: &str) -> BoxFuture<'static, Result<Vec<u8>, Failure>> {
-        self.gets.fetch_add(1, Ordering::Relaxed);
-        let handle = handle.to_owned();
-        let found = self.answer(move |objects| objects.iter().find(|(object, _)| object.handle == handle).map(|(_, bytes)| bytes.clone()));
-        async move { found.await?.ok_or_else(|| Failure::new(FailureKind::NotFound)) }.boxed()
     }
 
     fn put(&self, name: &str, bytes: Vec<u8>, replace: Option<&str>) -> BoxFuture<'static, Result<Object, Failure>> {
@@ -98,8 +91,14 @@ impl Cloud for Fake {
     }
 
     fn open(&self, handle: &str) -> BoxFuture<'static, Result<Box<dyn std::io::Read + Send>, Failure>> {
-        let bytes = self.get(handle);
-        async move { Ok(Box::new(std::io::Cursor::new(bytes.await?)) as Box<dyn std::io::Read + Send>) }.boxed()
+        self.opens.fetch_add(1, Ordering::Relaxed);
+        let handle = handle.to_owned();
+        let found = self.answer(move |objects| objects.iter().find(|(object, _)| object.handle == handle).map(|(_, bytes)| bytes.clone()));
+        async move {
+            let bytes = found.await?.ok_or_else(|| Failure::new(FailureKind::NotFound))?;
+            Ok(Box::new(std::io::Cursor::new(bytes)) as Box<dyn std::io::Read + Send>)
+        }
+        .boxed()
     }
 }
 
@@ -136,7 +135,7 @@ impl Pc {
             &local,
             media,
             |step| steps.push(step),
-            async |id, documents| merge_documents(&paths, &id, &documents),
+            async |id, documents| merge_files(&paths, &id, &documents),
         ));
         self.cursor.flush();
         let mut report = report?;
@@ -236,9 +235,9 @@ fn a_document_of_a_newer_format_is_left_and_a_lost_cursor_only_costs_a_round() {
     assert!(cloud.objects.lock().unwrap().iter().any(|(object, bytes)| object.name == name && *bytes == newer));
 
     // Read once: the same bytes are not fetched again by a build that still cannot read them.
-    let gets = cloud.gets.load(Ordering::Relaxed);
+    let opens = cloud.opens.load(Ordering::Relaxed);
     assert_eq!(a.round(&cloud).unwrap().newer, 1);
-    assert_eq!(cloud.gets.load(Ordering::Relaxed), gets);
+    assert_eq!(cloud.opens.load(Ordering::Relaxed), opens);
 
     b.round(&cloud).unwrap();
     assert!(b.state(&m).found("p"));
@@ -282,9 +281,9 @@ fn a_pins_picture_travels_before_its_document_and_a_bad_copy_is_neither_kept_nor
     c.media = true;
     assert_eq!(c.round(&cloud).unwrap(), Report { merged: 1, pushed: 1, damaged: 1, ..Report::default() });
     assert!(!c.paths.map_media().join(&name).exists());
-    let gets = cloud.gets.load(Ordering::Relaxed);
+    let opens = cloud.opens.load(Ordering::Relaxed);
     c.round(&cloud).unwrap();
-    assert_eq!(cloud.gets.load(Ordering::Relaxed), gets, "not fetched again");
+    assert_eq!(cloud.opens.load(Ordering::Relaxed), opens, "not fetched again");
     a.round(&cloud).unwrap();
     assert_eq!(c.round(&cloud).unwrap().fetched, 0, "A's store holds a good copy only once A sends one");
     crate::map::media::keep(&c.paths.map_media(), shot).unwrap();
@@ -365,6 +364,12 @@ fn a_damaged_map_in_a_bundle_leaves_the_others_taken() {
 
 fn sleep_a_little() {
     std::thread::sleep(std::time::Duration::from_millis(3));
+}
+
+#[test]
+fn a_packed_bundle_past_the_bound_is_damaged() {
+    let packed = vec![0; bundle::MAX_BUNDLE as usize + 1];
+    assert!(matches!(bundle::open(&packed), Err(Unread::Damaged(_))));
 }
 
 #[test]

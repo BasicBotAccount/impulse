@@ -97,7 +97,7 @@ impl Board {
     pub fn can_teleport_to_pin(&self, pin: &Pinned) -> bool {
         let Load::Ready(map) = &self.map else { return false };
         match pin {
-            Pinned::Map(id) => self.map_pin_teleport(map, id).is_some(),
+            Pinned::Map(_) => self.map_pin_teleport(map, pin).is_some(),
             Pinned::Mine(id) => self.saved.pin(id).is_some_and(|mark| self.can_teleport_to_mark(map, mark)),
         }
     }
@@ -106,8 +106,8 @@ impl Board {
     pub fn teleport_to_pin(&mut self, pin: &Pinned, cx: &mut Context<Self>) {
         let Load::Ready(map) = &self.map else { return };
         match pin {
-            Pinned::Map(id) => {
-                if let Some(to) = self.map_pin_teleport(map, id) {
+            Pinned::Map(_) => {
+                if let Some(to) = self.map_pin_teleport(map, pin) {
                     self.teleport(to, cx);
                 }
             }
@@ -119,8 +119,8 @@ impl Board {
         }
     }
 
-    fn map_pin_teleport(&self, map: &Map, id: &str) -> Option<[f64; 3]> {
-        self.pin_teleport(map, map.pins.iter().position(|pin| *pin.id == *id)?)
+    fn map_pin_teleport(&self, map: &Map, pin: &Pinned) -> Option<[f64; 3]> {
+        self.pin_teleport(map, pin.index(map)?)
     }
 
     /// T: to the open card's pin or mark, as its TELEPORT would.

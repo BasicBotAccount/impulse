@@ -4,7 +4,7 @@
 use gpui_kit::{App, Entity, IntoElement, base::Align, prelude::*, px};
 use tweak_ui::widgets::{Side, popover};
 
-use super::EDGE;
+use crate::overlay::layout::EDGE;
 use crate::{
     hotkeys::Hotkeys,
     overlay::{

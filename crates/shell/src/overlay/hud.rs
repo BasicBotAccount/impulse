@@ -2,7 +2,6 @@
 //! the docks' toggles between them, the docks with the slices' views in them, the settings' cog at the bottom right.
 
 mod gear;
-mod layout;
 mod live;
 mod minimap;
 mod mods;
@@ -25,8 +24,6 @@ use tweak_ui::{
 };
 
 use gear::Gear;
-pub(super) use layout::{DOCKS, MINIMAP_DOCK, NEARBY_DOCK, TOASTS_DOCK, TRACKING_DOCK};
-use layout::{EDGE, GAP, MAP, MAP_DOCK, MINIMAP, MODS, MODS_DOCK, NEARBY, SESSION, TOASTS, TOP, TRACKING};
 use mods::Mods;
 
 use super::{
@@ -34,6 +31,7 @@ use super::{
     docks::{self, Docked, Docks, Tweaks},
     glance::Glance,
     in_game::InGame,
+    layout::{DOCKS, EDGE, GAP, MAP, MAP_DOCK, MINIMAP, MODS, MODS_DOCK, NEARBY, SESSION, TOASTS, TOASTS_DOCK, TOP, TRACKING},
     notes::Notes,
     toast::NearbyToast,
     track::TrackStrip,
@@ -93,12 +91,8 @@ pub struct Hud {
     in_game: Entity<InGame>,
     warning: Entity<Warning>,
     gear: Gear,
-    // The docks' settings.
-    mods_tweaks: Tweaks,
-    minimap_tweaks: Tweaks,
-    nearby_tweaks: Tweaks,
-    track_tweaks: Tweaks,
-    toasts_tweaks: Tweaks,
+    // The docks' settings, by dock id.
+    tweaks: [(&'static str, Tweaks); 5],
     // SHOW ON MAP's pin, until the map shows it in its dock.
     on_map: Option<Spot>,
     over: bool,
@@ -135,24 +129,17 @@ impl Hud {
         let track = cx.new(|cx| TrackStrip::new(maps.clone(), layer.clone(), true, cx));
         let warning = cx.new(|_| Warning::new(settings.clone()));
         let gear = Gear::new(&layer, &hotkeys, &trainers, cx);
-        let mods_tweaks = mods::tweaks(settings);
-        let minimap_tweaks = minimap::tweaks(&layer, &hotkeys, &trainers, live_map.clone(), cx);
-        let nearby_tweaks = nearby::tweaks(&layer, &hotkeys, &trainers, settings, cx);
-        let track_tweaks = track::tweaks(&layer, &hotkeys, &trainers, cx);
-        let toasts_tweaks = toasts::tweaks(settings);
-        // The focus must not stay in a gone dialog, or Escape would reach nothing.
-        cx.subscribe_in(&warning, window, |hud, _, _: &Closed, window, cx| {
-            if hud.over {
-                hud.take_focus(window, cx);
-            }
-        })
-        .detach();
-        cx.subscribe_in(&ask, window, |hud, _, _: &AskClosed, window, cx| {
-            if hud.over {
-                hud.take_focus(window, cx);
-            }
-        })
-        .detach();
+        let tweaks = [
+            (MODS, mods::tweaks(settings)),
+            (MINIMAP, minimap::tweaks(&layer, &hotkeys, &trainers, live_map.clone(), cx)),
+            (NEARBY, nearby::tweaks(&layer, &hotkeys, &trainers, settings, cx)),
+            (TRACKING, track::tweaks(&layer, &hotkeys, &trainers, cx)),
+            (TOASTS, toasts::tweaks(settings)),
+        ];
+        // The focus must not stay in a gone dialog or editor.
+        cx.subscribe_in(&warning, window, |hud, _, _: &Closed, window, cx| hud.refocus(window, cx)).detach();
+        cx.subscribe_in(&ask, window, |hud, _, _: &AskClosed, window, cx| hud.refocus(window, cx)).detach();
+        cx.subscribe_in(&cheat_list, window, |hud, _, _: &EditorClosed, window, cx| hud.refocus(window, cx)).detach();
         cx.observe(settings, |hud, _, cx| {
             hud.tell_nearby(cx);
             hud.tell_mods(cx);
@@ -217,13 +204,6 @@ impl Hud {
         .detach();
         cx.observe_in(&maps, window, |hud, _, window, cx| hud.place_map(window, cx)).detach();
         cx.observe_in(&live_map, window, |hud, _, window, cx| hud.let_go(window, cx)).detach();
-        // The focus must not stay in the gone editor, or Escape would reach nothing.
-        cx.subscribe_in(&cheat_list, window, |hud, _, _: &EditorClosed, window, cx| {
-            if hud.over {
-                hud.take_focus(window, cx);
-            }
-        })
-        .detach();
         // Nor in the gone picker; open, its filter keeps the focus it was given.
         cx.observe_in(&picker, window, |hud, picker, window, cx| {
             if hud.over && !picker.read(cx).is_open(cx) {
@@ -251,11 +231,7 @@ impl Hud {
             in_game,
             warning,
             gear,
-            mods_tweaks,
-            minimap_tweaks,
-            nearby_tweaks,
-            track_tweaks,
-            toasts_tweaks,
+            tweaks,
             on_map: None,
             over: false,
             focus: cx.focus_handle(),
@@ -315,6 +291,13 @@ impl Hud {
         refocus_dialog(window, cx);
     }
 
+    /// Over the game, the focus back from what closed: left in it, Escape would reach nothing.
+    fn refocus(&self, window: &mut Window, cx: &mut App) {
+        if self.over {
+            self.take_focus(window, cx);
+        }
+    }
+
     /// The overlay's keys need the focus, unless a dialog is open: it keeps it, or its Escape would reach nothing.
     fn take_focus(&self, window: &mut Window, cx: &mut App) {
         if !refocus_dialog(window, cx) {
@@ -353,8 +336,29 @@ impl Render for Hud {
         let game = self.library.read(cx).opened().cloned();
         let game = game.as_deref();
         let (mapped, minimapped) = (self.maps.read(cx).mapped(), self.minimapped(cx));
+        let frames = docks::frame(&self.docks, self.contents(game, mapped, minimapped, cx), window, cx);
+        div()
+            .id("hud")
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::leave_overlay))
+            .on_action(cx.listener(Self::find_mod))
+            .relative()
+            .size_full()
+            .bg(Hsla { a: 0.4, ..tk.stage.base })
+            .child(self.bar(game, mapped, minimapped, cx))
+            .children(frames)
+            .child(self.gear.view(cx))
+            .child(docks::input(&self.docks))
+    }
+}
+
+impl Hud {
+    /// The docks shown that have something to hold now, each with its settings.
+    fn contents(&self, game: Option<&Game>, mapped: bool, minimapped: bool, cx: &App) -> Vec<Docked> {
+        let tk = tokens(cx);
         let shown = self.docks.read(cx).shown();
-        let docked = shown
+        shown
             .into_iter()
             .filter_map(|spec| {
                 let content = match (spec.id, game) {
@@ -374,22 +378,36 @@ impl Render for Hud {
                     }
                     _ => return None,
                 };
-                let tweaks = match spec.id {
-                    MODS => Some(self.mods_tweaks.clone()),
-                    MINIMAP => Some(self.minimap_tweaks.clone()),
-                    NEARBY => Some(self.nearby_tweaks.clone()),
-                    TRACKING => Some(self.track_tweaks.clone()),
-                    TOASTS => Some(self.toasts_tweaks.clone()),
-                    _ => None,
-                };
+                let tweaks = self.tweaks.iter().find(|(id, _)| *id == spec.id).map(|(_, tweaks)| tweaks.clone());
                 Some(Docked { spec, content, tweaks })
             })
-            .collect();
-        let frames = docks::frame(&self.docks, docked, window, cx);
+            .collect()
+    }
+
+    /// The bar over the docks: the game's title (with the fullscreen warning's chip), the docks' toggles and CLOSE, the
+    /// run's button.
+    fn bar(&self, game: Option<&Game>, mapped: bool, minimapped: bool, cx: &App) -> Div {
+        let tk = tokens(cx);
+        let exclusive = self.layer.read(cx).exclusive();
         let layer = self.layer.clone();
         let close = docks::bar_slot(false, cx)
             .child(docks::bar_button("hud-close", t(cx, key::CLOSE), Icon::Close, cx).on_press(move |_, _, cx| layer.read(cx).leave()));
-        let bar = h_flex()
+        let title = game.map(|game| {
+            title(self.trainers.read(cx), game, Text::Headline, cx)
+                .max_w_full()
+                .px(tk.u(3.5))
+                .py(tk.u(2.))
+                .rounded(tk.radius(Radius::Base))
+                .bg(tk.color.scrim)
+                .border_1()
+                .border_color(tk.color.stroke_1)
+        });
+        let toggles = docks::toggles(&self.docks, cx, |spec| match spec.id {
+            MAP => mapped,
+            MINIMAP | NEARBY | TRACKING => minimapped,
+            _ => true,
+        });
+        h_flex()
             .absolute()
             .top_0()
             .left_0()
@@ -404,49 +422,16 @@ impl Render for Hud {
                     .items_start()
                     .gap(tk.u(1.))
                     // With the warning the group is taller than the bar: from the top it still ends above the docks.
-                    .when(self.layer.read(cx).exclusive(), |left| left.self_start())
-                    .when_some(game, |left, game| {
-                        left.child(
-                            title(self.trainers.read(cx), game, Text::Headline, cx)
-                                .max_w_full()
-                                .px(tk.u(3.5))
-                                .py(tk.u(2.))
-                                .rounded(tk.radius(Radius::Base))
-                                .bg(tk.color.scrim)
-                                .border_1()
-                                .border_color(tk.color.stroke_1),
-                        )
-                    })
-                    .when(self.layer.read(cx).exclusive(), |left| left.child(chip(cx))),
+                    .when(exclusive, |left| left.self_start())
+                    .children(title)
+                    .when(exclusive, |left| left.child(chip(cx))),
             )
-            .child(
-                toolbar("hud-toolbar", t(cx, key::PAGE_OVERLAY), cx)
-                    .children(docks::toggles(&self.docks, cx, |spec| match spec.id {
-                        MAP => mapped,
-                        MINIMAP | NEARBY | TRACKING => minimapped,
-                        _ => true,
-                    }))
-                    .child(separator(cx))
-                    .child(close),
-            )
+            .child(toolbar("hud-toolbar", t(cx, key::PAGE_OVERLAY), cx).children(toggles).child(separator(cx)).child(close))
             .child(
                 h_flex()
                     .flex_1()
                     .justify_end()
                     .when_some(game, |right, game| right.child(run_button(&self.runs, &self.ask, game, true, cx))),
-            );
-        div()
-            .id("hud")
-            .key_context(CONTEXT)
-            .track_focus(&self.focus)
-            .on_action(cx.listener(Self::leave_overlay))
-            .on_action(cx.listener(Self::find_mod))
-            .relative()
-            .size_full()
-            .bg(Hsla { a: 0.4, ..tk.stage.base })
-            .child(bar)
-            .children(frames)
-            .child(self.gear.view(cx))
-            .child(docks::input(&self.docks))
+            )
     }
 }

@@ -7394,7 +7394,6 @@ dependencies = [
  "tray",
  "tweak-theme",
  "tweak-ui",
- "unicode-segmentation",
  "updater",
  "video",
 ]

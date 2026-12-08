@@ -43,9 +43,7 @@ impl Maps {
         let Some(player) = self.player(cx) else { return };
         let next = match &self.tracked {
             Some(Tracked { spot, group }) => self.holder(&spot.map, cx).and_then(|board| {
-                let board = board.read(cx);
-                let at = group.as_ref().and_then(|group| board.layers.at(group));
-                let pin = board.next_unfound(player, at, Some(&spot.pin))?;
+                let pin = board.read(cx).next_unfound(player, group.as_ref(), Some(&spot.pin))?;
                 Some((spot.map.clone(), pin))
             }),
             None => {
@@ -70,15 +68,12 @@ impl Maps {
         let Some(board) = self.holder(&spot.map, cx) else { return self.project(cx) };
         let board = board.read(cx);
         let Some(here) = board.locate(&spot.pin) else { return self.stop_tracking(cx) };
-        let link = here.group.map(|at| board.layers.group(at).id.clone());
+        let link = board.group_id(&here);
         let pin = match here.found {
             false => Some(spot.pin.clone()),
             // With no fix there is no order to take the next by.
             true if player.is_none() => Some(spot.pin.clone()),
-            true => {
-                let at = link.as_ref().and_then(|link| board.layers.at(link));
-                player.and_then(|player| board.next_unfound(player, at, Some(&spot.pin)))
-            }
+            true => player.and_then(|player| board.next_unfound(player, link.as_ref(), Some(&spot.pin))),
         };
         match pin {
             Some(pin) => {
@@ -106,19 +101,14 @@ impl Maps {
 
     /// The board that has `map` ready: the big one first, whose state of it is written, then the live one.
     fn holder(&self, map: &Ref, cx: &gpui_kit::App) -> Option<Entity<Board>> {
-        let ready = |board: &&Entity<Board>| {
-            let board = board.read(cx);
-            board.id() == Some(map) && matches!(board.map, crate::Load::Ready(_))
-        };
-        [&self.board, &self.live_map.read(cx).board].into_iter().find(ready).cloned()
+        [&self.board, &self.live_map.read(cx).board].into_iter().find(|board| board.read(cx).ready_for(map)).cloned()
     }
 
     /// Where the player is now: the fix of the board that follows the run (the big map while it is open and the live map
     /// is not), else the other's last.
     fn player(&self, cx: &gpui_kit::App) -> Option<[f64; 3]> {
         let (big, live) = (self.board.read(cx), self.live_map.read(cx).board.read(cx));
-        let fixed = |board: &Board| board.fixed.then_some(board.player).flatten();
         let boards = if big.is_open() && !live.is_open() { [big, live] } else { [live, big] };
-        boards.into_iter().find_map(fixed)
+        boards.into_iter().find_map(Board::fix)
     }
 }

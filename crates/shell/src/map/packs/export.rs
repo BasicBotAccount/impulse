@@ -22,12 +22,11 @@ use tweak_ui::{
 use super::{counts, say, tick};
 use crate::{
     map::board::Board,
-    resources::sized,
     ui::{
         dialog::{Kept, captioned, form, form_buttons, show, titled},
         input::{input, relabel, trimmed},
         key,
-        text::{failed, t, tf},
+        text::{failed, sized, t, tf},
     },
 };
 

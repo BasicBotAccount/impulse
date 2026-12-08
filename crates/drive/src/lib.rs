@@ -8,7 +8,6 @@ mod files;
 mod http;
 mod oauth;
 mod service;
-mod session;
 #[cfg(test)]
 mod tests;
 
@@ -18,8 +17,7 @@ use blocking::unblock;
 use futures::{FutureExt, future::BoxFuture};
 use model::{Cloud, CloudAccount, Consent, Failure, Object};
 
-use self::client::Inner;
-pub use self::service::Service;
+use self::{client::Inner, service::Service};
 
 #[derive(Clone)]
 pub struct Drive(Arc<Inner>);
@@ -30,45 +28,44 @@ impl Drive {
         Self::with(Service::google(), file)
     }
 
-    pub fn with(service: Service, file: PathBuf) -> Self {
+    fn with(service: Service, file: PathBuf) -> Self {
         Self(Arc::new(Inner::open(service, file)))
+    }
+
+    /// `work` off the caller's thread: every call blocks.
+    fn run<T: Send + 'static>(&self, work: impl FnOnce(&Inner) -> T + Send + 'static) -> BoxFuture<'static, T> {
+        let inner = self.0.clone();
+        unblock(move || work(&inner)).boxed()
     }
 }
 
 impl Cloud for Drive {
     fn list(&self) -> BoxFuture<'static, Result<Vec<Object>, Failure>> {
-        let inner = self.0.clone();
-        unblock(move || inner.list()).boxed()
-    }
-
-    fn get(&self, handle: &str) -> BoxFuture<'static, Result<Vec<u8>, Failure>> {
-        let (inner, handle) = (self.0.clone(), handle.to_owned());
-        unblock(move || inner.get(&handle)).boxed()
+        self.run(Inner::list)
     }
 
     fn put(&self, name: &str, bytes: Vec<u8>, replace: Option<&str>) -> BoxFuture<'static, Result<Object, Failure>> {
-        let (inner, name, replace) = (self.0.clone(), name.to_owned(), replace.map(str::to_owned));
-        unblock(move || inner.put(&name, &bytes, replace.as_deref())).boxed()
+        let (name, replace) = (name.to_owned(), replace.map(str::to_owned));
+        self.run(move |inner| inner.put(&name, &bytes, replace.as_deref()))
     }
 
     fn delete(&self, handle: &str) -> BoxFuture<'static, Result<(), Failure>> {
-        let (inner, handle) = (self.0.clone(), handle.to_owned());
-        unblock(move || inner.delete(&handle)).boxed()
+        let handle = handle.to_owned();
+        self.run(move |inner| inner.delete(&handle))
     }
 
     fn quota(&self) -> BoxFuture<'static, Result<Option<u64>, Failure>> {
-        let inner = self.0.clone();
-        unblock(move || inner.quota()).boxed()
+        self.run(Inner::quota)
     }
 
     fn upload(&self, name: &str, from: PathBuf) -> BoxFuture<'static, Result<Object, Failure>> {
-        let (inner, name) = (self.0.clone(), name.to_owned());
-        unblock(move || inner.upload(&name, &from)).boxed()
+        let name = name.to_owned();
+        self.run(move |inner| inner.upload(&name, &from))
     }
 
     fn open(&self, handle: &str) -> BoxFuture<'static, Result<Box<dyn Read + Send>, Failure>> {
-        let (inner, handle) = (self.0.clone(), handle.to_owned());
-        unblock(move || inner.stream(&handle)).boxed()
+        let handle = handle.to_owned();
+        self.run(move |inner| inner.stream(&handle))
     }
 }
 
@@ -82,7 +79,6 @@ impl CloudAccount for Drive {
     }
 
     fn sign_out(&self) -> BoxFuture<'static, ()> {
-        let inner = self.0.clone();
-        unblock(move || inner.sign_out()).boxed()
+        self.run(Inner::sign_out)
     }
 }

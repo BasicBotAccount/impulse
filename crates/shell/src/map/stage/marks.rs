@@ -7,8 +7,9 @@ use gpui_kit::{App, Window};
 use model::Point;
 
 use super::{
-    Grip, Moving, Stage,
+    Stage,
     camera::{Camera, Pixel},
+    input::{Grip, Moving},
 };
 use crate::map::{
     board::{Marks, plane},

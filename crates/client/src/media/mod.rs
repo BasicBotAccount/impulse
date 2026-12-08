@@ -14,7 +14,10 @@ use anyhow::{Result, anyhow, bail};
 use model::FailureKind;
 use sha2::{Digest, Sha256};
 
-use crate::{Registry, storage::Paths};
+use crate::{
+    Registry,
+    storage::{Paths, hex},
+};
 
 const ABSENT: [u16; 1] = [404];
 // A provider serving a window of a larger pyramid answers 403 or 410 outside it.
@@ -85,9 +88,7 @@ fn slug(url: &str) -> String {
 }
 
 fn name(url: &str) -> String {
-    let digest = Sha256::digest(url.as_bytes());
-    let hash: String = digest[..8].iter().map(|byte| format!("{byte:02x}")).collect();
-    format!("{}~{hash}", slug(url))
+    format!("{}~{}", slug(url), hex(&Sha256::digest(url.as_bytes())[..8]))
 }
 
 pub fn steam_hero(app: u32) -> String {

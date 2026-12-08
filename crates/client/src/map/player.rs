@@ -22,8 +22,6 @@ pub enum Size {
 }
 
 impl Size {
-    pub const ALL: [Self; 3] = [Self::Small, Self::Medium, Self::Large];
-
     pub fn scale(self) -> f32 {
         match self {
             Self::Small => 0.75,
@@ -43,10 +41,6 @@ pub enum Shape {
     Dot,
 }
 
-impl Shape {
-    pub const ALL: [Self; 3] = [Self::Crosshair, Self::Arrow, Self::Dot];
-}
-
 /// The cone the way the player heads, as a part of its full length.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -58,8 +52,6 @@ pub enum Cone {
 }
 
 impl Cone {
-    pub const ALL: [Self; 3] = [Self::Off, Self::Short, Self::Long];
-
     pub fn length(self) -> Option<f32> {
         match self {
             Self::Off => None,

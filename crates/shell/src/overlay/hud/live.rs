@@ -2,7 +2,8 @@
 
 use gpui_kit::{App, Context, Window};
 
-use super::{Hud, MINIMAP_DOCK, NEARBY_DOCK, TRACKING_DOCK};
+use super::Hud;
+use crate::overlay::layout::{MINIMAP_DOCK, NEARBY_DOCK, TRACKING_DOCK};
 
 impl Hud {
     /// The toast's choices are prefs; its entity is the map's.

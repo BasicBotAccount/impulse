@@ -55,7 +55,15 @@ impl Kind {
     }
 
     /// Whether it shows.
-    pub fn on(self, choices: &mut ToastChoices) -> &mut bool {
+    pub fn on(self, mut choices: ToastChoices) -> bool {
+        *self.choice(&mut choices)
+    }
+
+    pub fn set(self, choices: &mut ToastChoices, on: bool) {
+        *self.choice(choices) = on;
+    }
+
+    fn choice(self, choices: &mut ToastChoices) -> &mut bool {
         match self {
             Kind::Ready => &mut choices.ready,
             Kind::Teleported => &mut choices.teleported,
@@ -130,8 +138,8 @@ impl Notes {
     }
 
     fn push(&mut self, kind: Kind, toast: EdgeToast, cx: &mut Context<Self>) {
-        let mut choices = self.settings.read(cx).prefs().toasts;
-        if *kind.on(&mut choices) && !self.layer.read(cx).is_over() {
+        let choices = self.settings.read(cx).prefs().toasts;
+        if kind.on(choices) && !self.layer.read(cx).is_over() {
             self.rail.update(cx, |rail, cx| rail.push(kind.id(), toast.timeout(choices.shows_for()), cx));
         }
     }

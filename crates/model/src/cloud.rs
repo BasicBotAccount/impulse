@@ -22,8 +22,6 @@ pub trait Cloud: Send + Sync {
     /// Every object, those of one name included.
     fn list(&self) -> BoxFuture<'static, Result<Vec<Object>, Failure>>;
 
-    fn get(&self, handle: &str) -> BoxFuture<'static, Result<Vec<u8>, Failure>>;
-
     /// Writes `bytes` over the object `replace` names, which keeps its name, else (none, or gone) as a new object `name`.
     fn put(&self, name: &str, bytes: Vec<u8>, replace: Option<&str>) -> BoxFuture<'static, Result<Object, Failure>>;
 

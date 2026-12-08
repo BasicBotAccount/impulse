@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use client::map::state::Tally;
 use gpui_kit::{Context, SharedString};
-use model::Ref;
+use model::{Map, Ref};
 
 use super::{Board, BoardEvent, Place};
 use crate::Load;
@@ -32,9 +32,39 @@ pub enum Pinned {
 }
 
 impl Pinned {
-    pub fn id(&self) -> &str {
-        let (Pinned::Map(id) | Pinned::Mine(id)) = self;
-        id
+    /// A map's pin's index in `map`; none for the user's or one gone from it.
+    pub fn index(&self, map: &Map) -> Option<usize> {
+        match self {
+            Pinned::Map(id) => map.pins.iter().position(|pin| *pin.id == **id),
+            Pinned::Mine(_) => None,
+        }
+    }
+
+    /// Whether `place` of `map` is this pin.
+    pub fn is(&self, map: &Map, place: &Place) -> bool {
+        match (self, place) {
+            (Pinned::Map(id), Place::Map(index)) => *map.pins[*index].id == **id,
+            (Pinned::Mine(id), Place::Mine(mine)) => id == mine,
+            _ => false,
+        }
+    }
+
+    /// Where `map` lists it; none for a map's pin gone from it.
+    pub fn place(&self, map: &Map) -> Option<Place> {
+        match self {
+            Pinned::Map(_) => self.index(map).map(Place::Map),
+            Pinned::Mine(id) => Some(Place::Mine(id.clone())),
+        }
+    }
+}
+
+impl Place {
+    /// The pin by id, which outlives its index.
+    pub fn pinned(&self, map: &Map) -> Pinned {
+        match self {
+            Place::Map(index) => Pinned::Map(map.pins[*index].id.as_str().into()),
+            Place::Mine(id) => Pinned::Mine(id.clone()),
+        }
     }
 }
 
@@ -61,11 +91,7 @@ impl Board {
             Then::Open(Pinned::Map(id)) => self.select_id(&id, cx),
             Then::Open(Pinned::Mine(id)) => self.select_mark(id, true, cx),
             Then::Found(pin) => {
-                let place = match pin {
-                    Pinned::Map(id) => map.pins.iter().position(|pin| *pin.id == *id).map(Place::Map),
-                    Pinned::Mine(id) => Some(Place::Mine(id)),
-                };
-                let Some(place) = place else { return };
+                let Some(place) = pin.place(map) else { return };
                 self.set_found(std::slice::from_ref(&place), true, cx);
                 if let Some(found) = self.found(&place) {
                     cx.emit(BoardEvent::Found(found));

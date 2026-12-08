@@ -11,7 +11,7 @@ use super::{Board, BoardEvent};
 use crate::{Load, map::group};
 
 /// A place a list shows: the map's pin by index, or the user's by id.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub enum Place {
     Map(usize),
     Mine(Rc<str>),
@@ -169,6 +169,13 @@ impl Board {
         match place {
             Place::Map(index) => self.haystacks[*index].lines().next().is_some_and(|name| name.contains(&self.query)),
             Place::Mine(id) => self.saved.pin(id).is_some_and(|pin| pin.name.to_lowercase().contains(&self.query)),
+        }
+    }
+
+    pub fn is_found(&self, map: &Map, place: &Place) -> bool {
+        match place {
+            Place::Map(index) => self.saved.found(&map.pins[*index].id),
+            Place::Mine(id) => self.saved.pin(id).is_some_and(|pin| self.saved.found_mine(pin)),
         }
     }
 }

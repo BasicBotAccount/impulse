@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::storage::{self, Paths, Stored};
 
+/// A PC's id, in random bytes: its bundle's name holds it as hex.
+pub(super) const DEVICE_BYTES: usize = 4;
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Cursor {
@@ -38,14 +41,11 @@ impl Cursor {
         let mut cursor = Stored::<Self>::load(paths.sync());
         if cursor.device.is_empty() || cursor.account != account {
             cursor.edit(|cursor| {
-                if cursor.device.is_empty() {
-                    cursor.device = storage::random_hex::<4>();
-                }
-                cursor.account = account.to_owned();
-                cursor.seen.clear();
-                cursor.written.clear();
-                cursor.skipped.clear();
-                cursor.unnamed.clear();
+                let device = match std::mem::take(&mut cursor.device) {
+                    kept if kept.is_empty() => storage::random_hex::<DEVICE_BYTES>(),
+                    kept => kept,
+                };
+                *cursor = Self { device, account: account.to_owned(), ..Self::default() };
             });
         }
         cursor

@@ -1,13 +1,16 @@
 //! A hotkey's cap, the OVERLAY tab's, the HUD cog's and the map's: the key, PRESS KEYS while it is being bound, a press binds it. A
-//! chord the overlay, another extra or a cheat holds is refused: the old key stays.
+//! chord the overlay, another extra or a cheat holds is refused: the old key stays. And a `key_hint`: what it does, its key.
 
-use gpui_kit::{AnyView, App, AppContext as _, Context, Entity, IntoElement, Render, SharedString, Window, prelude::*, px};
+use gpui_kit::{
+    AnyElement, AnyView, App, AppContext as _, Context, ElementId, Entity, IntoElement, Render, SharedString, Window, component::h_flex,
+    prelude::*, px,
+};
 use i18n::Key as Message;
 use keyhook::{Key, Outcome};
 use model::Chord;
 use tweak_ui::{
-    tokens,
-    widgets::{Press, keycap_button},
+    Role, Text, tokens,
+    widgets::{Press, Size, Variant, clipped, keycap, keycap_button, pressable},
 };
 
 use super::{Layer, Slot, keys};
@@ -144,4 +147,41 @@ pub fn overlay_hotkey(layer: &Layer) -> SharedString {
 pub(super) fn key_text(key: Option<Key>) -> SharedString {
     let vks: Vec<u16> = key.map(|key| key.vks().map(u16::from).collect()).unwrap_or_default();
     Chord::from_vks(&vks).map_or_else(|| "-".into(), |chord| chord.to_string().into())
+}
+
+/// `slot`'s key beside what it does, plain. Over the game only a bound key says anything; in a dock the hint is a click,
+/// a sample's (not `live`) excepted.
+pub(super) fn key_hint(
+    layer: &Entity<Layer>,
+    slot: Slot,
+    id: &'static str,
+    label: Message,
+    (docked, live): (bool, bool),
+    cx: &App,
+) -> Option<AnyElement> {
+    let keys = layer.read(cx).key(slot).map(|keys| key_text(Some(keys)));
+    if keys.is_none() && !docked {
+        return None;
+    }
+    let label = t(cx, label);
+    // What it does at the start, its key at the end.
+    let row = h_flex()
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .justify_between()
+        .gap(tokens(cx).u(2.))
+        .child(clipped((ElementId::from(id), "label"), Text::Label, label.clone()).min_w_0())
+        .children(keys.map(|keys| keycap((ElementId::from(id), "key"), keys, cx)));
+    if !(docked && live) {
+        return Some(row.text_color(tokens(cx).color.text_2).into_any_element());
+    }
+    let layer = layer.clone();
+    // A link has no face, so the hint stays in line with the text. Occluding, its press never also drags the dock.
+    let click = pressable(id, label, Variant::Link, Role::Neutral, Size::Sm, cx)
+        .occlude()
+        .w_full()
+        .child(row)
+        .on_press(move |_, _, cx| layer.read(cx).press(slot));
+    Some(click.into_any_element())
 }

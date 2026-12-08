@@ -5,11 +5,11 @@ use std::io::{Read, Write};
 
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use model::Ref;
-use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+use super::cursor::DEVICE_BYTES;
 use crate::{
-    map::state::{Replica, Unread},
+    map::state::{Replica, Unread, readable},
     storage::hex,
 };
 
@@ -24,7 +24,7 @@ pub(super) fn name(device: &str) -> String {
 
 pub(super) fn is_name(name: &str) -> bool {
     let device = name.strip_prefix("maps-").and_then(|rest| rest.strip_suffix(".jsonl.gz"));
-    device.is_some_and(|device| device.len() == 8 && device.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    device.is_some_and(|device| device.len() == 2 * DEVICE_BYTES && device.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
 /// What a bundle holds: each map's document, checked, and how many were not.
@@ -35,21 +35,17 @@ pub(super) struct Opened {
 
 /// Unpacks and checks a bundle. Blocking.
 pub(super) fn open(packed: &[u8]) -> Result<Opened, Unread> {
+    if packed.len() as u64 > MAX_BUNDLE {
+        return Err(Unread::Damaged("past the bound".to_owned()));
+    }
     let mut bytes = Vec::new();
     let unpacked = GzDecoder::new(packed).take(MAX_BUNDLE + 1).read_to_end(&mut bytes);
     unpacked.map_err(|e| Unread::Damaged(format!("unpack: {}", e.kind())))?;
     if bytes.len() as u64 > MAX_BUNDLE {
         return Err(Unread::Damaged("past the bound".to_owned()));
     }
-    #[derive(Deserialize)]
-    struct Head {
-        v: u32,
-    }
     let mut lines = bytes.split(|byte| *byte == b'\n');
-    let head: Head = serde_json::from_slice(lines.next().unwrap_or_default()).map_err(|e| Unread::Damaged(e.to_string()))?;
-    if head.v > VERSION {
-        return Err(Unread::Newer);
-    }
+    readable(lines.next().unwrap_or_default(), VERSION)?;
     let mut opened = Opened { maps: Vec::new(), damaged: 0 };
     for line in lines.filter(|line| !line.is_empty()) {
         match Replica::parse(line) {
@@ -76,12 +72,12 @@ pub(super) fn pack(maps: &[Vec<u8>], last: Option<&str>) -> Result<Option<(Strin
     if last == Some(digest.as_str()) {
         return Ok(None);
     }
+    // Packed JSON is smaller still: the bound holds for both.
+    if bytes.len() as u64 > MAX_BUNDLE {
+        return Err(format!("{} bytes, past the bound", bytes.len()));
+    }
     let mut packer = GzEncoder::new(Vec::new(), Compression::default());
     // Into memory: it does not fail.
     let _ = packer.write_all(&bytes);
-    let packed = packer.finish().unwrap_or_default();
-    match bytes.len().max(packed.len()) as u64 {
-        size if size > MAX_BUNDLE => Err(format!("{size} bytes, past the bound")),
-        _ => Ok(Some((digest, packed))),
-    }
+    Ok(Some((digest, packer.finish().unwrap_or_default())))
 }

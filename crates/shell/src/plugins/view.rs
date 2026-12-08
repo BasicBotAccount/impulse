@@ -16,12 +16,11 @@ use tweak_ui::{
 
 use super::{Plugins, fields};
 use crate::{
-    resources::sized,
     settings::{label, row},
     ui::{
         assets::Icon,
         key,
-        text::{t, tf, why},
+        text::{sized, t, tf, why},
     },
 };
 

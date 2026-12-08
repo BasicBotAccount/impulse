@@ -41,7 +41,7 @@ impl Claim {
 
     /// Merges documents (as bytes: a `Replica` does not cross threads) into the map's files; what is then held. Blocking.
     pub fn merge(&self, paths: &Paths, documents: &[Vec<u8>]) -> Result<super::Merged> {
-        super::replica::merge_documents(paths, &self.id, documents)
+        super::replica::merge_files(paths, &self.id, documents)
     }
 }
 

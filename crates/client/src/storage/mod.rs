@@ -90,6 +90,11 @@ impl Paths {
 pub struct MapFiles(PathBuf);
 
 impl MapFiles {
+    /// A map's folder found on disk, whatever its map.
+    pub(crate) fn at(dir: PathBuf) -> Self {
+        Self(dir)
+    }
+
     pub fn dir(&self) -> &Path {
         &self.0
     }

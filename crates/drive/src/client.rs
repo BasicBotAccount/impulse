@@ -1,4 +1,5 @@
 use std::{
+    fs, io,
     net::TcpListener,
     path::PathBuf,
     sync::{
@@ -12,13 +13,13 @@ use std::{
 use blocking::unblock;
 use futures::FutureExt;
 use model::{Consent, Failure, FailureKind};
+use serde::{Deserialize, Serialize};
 use ureq::Agent;
 
 use crate::{
     http::{self, Answer, Reply, failed},
     oauth,
     service::Service,
-    session::{self, Saved},
 };
 
 /// An access token is renewed this long before Google says it ends.
@@ -35,6 +36,13 @@ pub(crate) struct Inner {
     renewal: Mutex<()>,
     /// A sign-in or sign-out changes the state and the file together, never two at once.
     transition: Mutex<()>,
+}
+
+/// What stays between runs: enough to ask Google for a new access token. Only on disk sealed for this Windows user.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Saved {
+    pub refresh_token: String,
+    pub email: String,
 }
 
 #[derive(Default)]
@@ -83,26 +91,23 @@ impl Inner {
 
     /// The access token of the sign-in `epoch` names; renewed when it ended.
     fn token(&self, epoch: u64) -> Result<String, Failure> {
-        let cached = |state: &State| state.access.as_ref().filter(|(_, until)| Instant::now() < *until).map(|(token, _)| token.clone());
-        {
+        // The token while it lasts, else the sign-in to renew it with.
+        let held = || {
             let state = lock(&self.state);
             if state.epoch != epoch {
                 return Err(Self::signed_out());
             }
-            if let Some(token) = cached(&state) {
-                return Ok(token);
-            }
+            let token = state.access.as_ref().filter(|(_, until)| Instant::now() < *until).map(|(token, _)| token.clone());
+            let saved = token.is_none().then(|| state.saved.clone()).flatten();
+            Ok((token, saved))
+        };
+        if let (Some(token), _) = held()? {
+            return Ok(token);
         }
         let _one = lock(&self.renewal);
-        let saved = {
-            let state = lock(&self.state);
-            if state.epoch != epoch {
-                return Err(Self::signed_out());
-            }
-            if let Some(token) = cached(&state) {
-                return Ok(token);
-            }
-            state.saved.clone().ok_or_else(Self::signed_out)?
+        let saved = match held()? {
+            (Some(token), _) => return Ok(token),
+            (None, saved) => saved.ok_or_else(Self::signed_out)?,
         };
         match oauth::refresh(&self.service, &saved.refresh_token) {
             Ok(tokens) => {
@@ -139,7 +144,11 @@ impl Inner {
             state.access = None;
             state.saved.take()
         };
-        session::forget(&self.file);
+        if let Err(e) = fs::remove_file(&self.file)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            log::warn!("the sign-in file not removed: {e}");
+        }
         saved
     }
 

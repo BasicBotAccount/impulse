@@ -21,8 +21,8 @@ use topmost::Area;
 use super::{
     Layer, Playing,
     docks::{self, Docks, Spec},
-    hud::{MINIMAP_DOCK, NEARBY_DOCK, TOASTS_DOCK, TRACKING_DOCK},
     in_game::{GLANCE_LAYER, InGame, InGameEvent, NEARBY_LAYER, TOASTS_LAYER, TRACKING_LAYER},
+    layout::{MINIMAP_DOCK, NEARBY_DOCK, TOASTS_DOCK, TRACKING_DOCK},
     notes::Notes,
 };
 use crate::{
@@ -161,7 +161,7 @@ impl Glance {
             }
             glance.playing = *playing;
             glance.refit();
-            let _ = glance.wake.unbounded_send(());
+            glance.wake();
         })
         .detach();
         // Opened, the overlay needs no note.
@@ -171,24 +171,15 @@ impl Glance {
             }
         })
         .detach();
-        // The live map comes up or goes after the game is in front; a toast comes or goes.
-        cx.observe(&live, |glance, _, _| {
-            let _ = glance.wake.unbounded_send(());
-        })
-        .detach();
-        cx.observe(&nearby, |glance, _, _| {
-            let _ = glance.wake.unbounded_send(());
-        })
-        .detach();
-        cx.observe(&docks, |glance, _, _| {
-            let _ = glance.wake.unbounded_send(());
-        })
-        .detach();
+        // The live map comes up or goes after the game is in front; a toast, a dock or a note comes or goes.
+        fn wakes<T: 'static>(entity: &Entity<T>, cx: &mut Context<Glance>) {
+            cx.observe(entity, |glance, _, _| glance.wake()).detach();
+        }
         let rail = notes.read(cx).rail().clone();
-        cx.observe(&rail, |glance, _, _| {
-            let _ = glance.wake.unbounded_send(());
-        })
-        .detach();
+        wakes(&live, cx);
+        wakes(&nearby, cx);
+        wakes(&docks, cx);
+        wakes(&rail, cx);
         cx.subscribe(&in_game, |glance, _, event: &InGameEvent, cx| {
             match event {
                 // A new canvas mirrors anew; a gone one's frame callback draws nothing.
@@ -204,7 +195,7 @@ impl Glance {
                 InGameEvent::Canvas(CanvasEvent::Resized { .. }) => glance.refit(),
                 InGameEvent::Canvas(CanvasEvent::Input { .. }) => return,
             }
-            let _ = glance.wake.unbounded_send(());
+            glance.wake();
         })
         .detach();
         // The app quits once its last window closes.
@@ -228,6 +219,11 @@ impl Glance {
             wake,
             _calls: calls,
         }
+    }
+
+    /// The calls' task places the panes again.
+    fn wake(&self) {
+        let _ = self.wake.unbounded_send(());
     }
 
     fn set_hidden(&mut self, hidden: bool) {

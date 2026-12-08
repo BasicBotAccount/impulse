@@ -12,7 +12,7 @@ use gpui_kit::{
 use i18n::Key;
 use tweak_ui::{
     Role, Text, tokens,
-    widgets::{DialogHandle, WithTip, badge, clipped, hint, icon, name, switch, tabs, tip},
+    widgets::{DialogHandle, Shade, WithTip, badge, clipped, hint, icon, name, switch, tabs, text, tip},
 };
 
 use super::{Folders, Prefs, Settings, Shown, fonts::Face, look_fields::LookFields};
@@ -247,11 +247,6 @@ pub fn label(title: impl Into<SharedString>, about: impl Into<SharedString>, cx:
     described(title, about.into(), None, false, None, cx)
 }
 
-/// A `label` with a mark after the name: a tag for what the setting's value is in.
-pub fn label_after(title: impl Into<SharedString>, about: impl Into<SharedString>, after: Option<AnyElement>, cx: &App) -> Div {
-    described(title, about.into(), None, false, after, cx)
-}
-
 /// `note`: a yellow (i) after the name, the text in its tip.
 /// `cut`: the hint stays on one line, cut where the box ends, its whole in a tip.
 /// `after`: a mark of the caller's after the name and the note.
@@ -300,4 +295,29 @@ pub fn noted(title: impl Into<SharedString>, about: impl Into<SharedString>, not
         .border_b_1()
         .border_color(tk.color.stroke_1)
         .child(described(title, about, note, true, None, cx).flex_1().min_w_0())
+}
+
+/// A store's row: its mark, name, what it holds and its size; the caller adds the action.
+pub fn entry(mark: Option<Shade>, title: SharedString, about: SharedString, size: SharedString, cx: &App) -> Div {
+    entry_with(mark, title, about, size, None, cx)
+}
+
+/// `entry` with a tag after the name: what the store's content is in.
+pub fn entry_with(
+    mark: Option<Shade>,
+    title: SharedString,
+    about: SharedString,
+    size: SharedString,
+    tag: Option<AnyElement>,
+    cx: &App,
+) -> Div {
+    let tk = tokens(cx);
+    h_flex()
+        .min_h(px(52.))
+        .gap(tk.u(3.))
+        .border_b_1()
+        .border_color(tk.color.stroke_1)
+        .children(mark.map(|mark| mark.square(10.)))
+        .child(described(title, about, None, false, tag, cx).flex_1().min_w_0())
+        .child(text(Text::Code, size, cx).text_color(tk.color.text_1))
 }

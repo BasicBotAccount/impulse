@@ -17,6 +17,8 @@ use crate::{
 };
 
 const FIELDS: &str = "id,name,size,md5Checksum";
+/// Every object's type: the store only keeps bytes.
+const BYTES: &str = "application/octet-stream";
 /// Google's bound for a body sent in one request; a larger one goes through an upload session.
 const ONE_SHOT: u64 = 5 << 20;
 /// Splits a one-request upload's parts; bytes that hold it go through a session.
@@ -91,22 +93,17 @@ impl Inner {
         }
     }
 
-    pub fn get(&self, handle: &str) -> Result<Vec<u8>, Failure> {
-        let url = self.service.api_url(&["files", handle], &[("alt", "media")]);
-        Ok(self.call(self.epoch(), |agent, token| agent.get(&url).header("Authorization", bearer(token)).call())?.body)
-    }
-
     /// Writes `bytes` over the object `replace` names (its name stays), or as a new object `name` when that is gone or
     /// not named.
     pub fn put(&self, name: &str, bytes: &[u8], replace: Option<&str>) -> Result<Object, Failure> {
         let epoch = self.epoch();
         if let Some(handle) = replace {
-            match self.send(epoch, Some(handle), name, bytes, "application/json") {
+            match self.send(epoch, Some(handle), name, bytes) {
                 Err(failure) if failure.kind == FailureKind::NotFound => {}
                 written => return written,
             }
         }
-        self.send(epoch, None, name, bytes, "application/json")
+        self.send(epoch, None, name, bytes)
     }
 
     /// The file `from` as a new object `name`; a large one is sent as it is read.
@@ -117,9 +114,9 @@ impl Inner {
         if file.metadata().map_err(unopened)?.len() <= ONE_SHOT {
             let mut bytes = Vec::new();
             file.read_to_end(&mut bytes).map_err(unopened)?;
-            return self.send(epoch, None, name, &bytes, "application/octet-stream");
+            return self.send(epoch, None, name, &bytes);
         }
-        self.resumable(epoch, None, name, "application/octet-stream", |request| {
+        self.resumable(epoch, None, name, |request| {
             // A retry sends it from the start.
             let mut body = &file;
             body.rewind()?;
@@ -129,19 +126,19 @@ impl Inner {
 
     /// `bytes` over the object `over` names, or as a new object `name`: in one request, unless they are past
     /// `ONE_SHOT` or a new object's hold the parts' boundary.
-    fn send(&self, epoch: u64, over: Option<&str>, name: &str, bytes: &[u8], kind: &str) -> Result<Object, Failure> {
+    fn send(&self, epoch: u64, over: Option<&str>, name: &str, bytes: &[u8]) -> Result<Object, Failure> {
         let parted = over.is_none() && bytes.windows(BOUNDARY.len()).any(|window| window == BOUNDARY.as_bytes());
         if bytes.len() as u64 > ONE_SHOT || parted {
-            return self.resumable(epoch, over, name, kind, |request| request.send(bytes));
+            return self.resumable(epoch, over, name, |request| request.send(bytes));
         }
         if let Some(handle) = over {
             let url = self.service.upload_url(&["files", handle], &[("uploadType", "media"), ("fields", FIELDS)]);
             return object(self.call(epoch, |agent, token| {
-                agent.patch(&url).header("Authorization", bearer(token)).header("Content-Type", kind).send(bytes)
+                agent.patch(&url).header("Authorization", bearer(token)).header("Content-Type", BYTES).send(bytes)
             }));
         }
         let head = format!(
-            "--{BOUNDARY}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{}\r\n--{BOUNDARY}\r\nContent-Type: {kind}\r\n\r\n",
+            "--{BOUNDARY}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{}\r\n--{BOUNDARY}\r\nContent-Type: {BYTES}\r\n\r\n",
             meta(name)
         );
         let body = [head.as_bytes(), bytes, format!("\r\n--{BOUNDARY}--").as_bytes()].concat();
@@ -158,7 +155,6 @@ impl Inner {
         epoch: u64,
         over: Option<&str>,
         name: &str,
-        kind: &str,
         send: impl Fn(RequestBuilder<WithBody>) -> Result<Answer, ureq::Error>,
     ) -> Result<Object, Failure> {
         let query = [("uploadType", "resumable"), ("fields", FIELDS)];
@@ -175,7 +171,7 @@ impl Inner {
             _ => return Err(failed(FailureKind::Internal, "Drive gave no upload address of its own")),
         };
         object(
-            self.call(epoch, |agent, token| send(agent.put(&session).header("Authorization", bearer(token)).header("Content-Type", kind))),
+            self.call(epoch, |agent, token| send(agent.put(&session).header("Authorization", bearer(token)).header("Content-Type", BYTES))),
         )
     }
 

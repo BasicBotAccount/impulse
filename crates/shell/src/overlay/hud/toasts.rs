@@ -27,12 +27,12 @@ const SAMPLES: usize = 3;
 pub(super) fn tweaks(settings: &Entity<Settings>) -> Tweaks {
     let settings = settings.clone();
     Tweaks::new(move |cx| {
-        let mut now = settings.read(cx).prefs().toasts;
+        let now = settings.read(cx).prefs().toasts;
         let seconds = tf(cx, key::OVERLAY_NEARBY_SECONDS, &[("n", Arg::Num(f64::from(now.seconds)))]);
         let mut rows: Vec<_> = Kind::ALL
             .map(|kind| {
-                let set = pref(&settings, move |prefs, on| *kind.on(&mut prefs.toasts) = on);
-                switch_row(kind.id(), kind.title(), *kind.on(&mut now), set, cx)
+                let set = pref(&settings, move |prefs, on| kind.set(&mut prefs.toasts, on));
+                switch_row(kind.id(), kind.title(), kind.on(now), set, cx)
             })
             .into();
         let set = pref(&settings, |prefs, seconds| prefs.toasts.seconds = seconds);
@@ -42,12 +42,12 @@ pub(super) fn tweaks(settings: &Entity<Settings>) -> Tweaks {
 }
 
 /// The kinds on, as they show, on the side they come from, with the layer's keys.
-pub(super) fn sample(mut choices: ToastChoices, left: bool, layer: &Layer, cx: &App) -> Div {
+pub(super) fn sample(choices: ToastChoices, left: bool, layer: &Layer, cx: &App) -> Div {
     let (name, group) = (t(cx, key::OVERLAY_NEARBY_SAMPLE_NAME), t(cx, key::OVERLAY_NEARBY_SAMPLE_GROUP));
     let back = layer.key(Slot::TeleportBack).map(|key| key_text(Some(key)));
     let toasts: Vec<_> = Kind::ALL
         .into_iter()
-        .filter(|kind| *kind.on(&mut choices))
+        .filter(|kind| kind.on(choices))
         .take(SAMPLES)
         .map(|kind| match kind {
             Kind::Ready => notes::ready(key_text(Some(layer.hotkey())), cx),

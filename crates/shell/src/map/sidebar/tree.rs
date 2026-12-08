@@ -136,7 +136,7 @@ impl Sidebar {
             }),
             cx,
         )
-        .on_mouse_down(MouseButton::Right, self.on_right(MenuTarget::Category(fold), cx));
+        .on_mouse_down(MouseButton::Right, Self::on_right(MenuTarget::Category(fold), cx));
         let mut rows = vec![header.into_any_element()];
         if open {
             let cells: Vec<_> = (0..category.groups.len()).map(|group| self.group_cell(board, (index, group), window, cx)).collect();
@@ -179,7 +179,7 @@ impl Sidebar {
             .child(icon(Icon::ChevronRight.path(), 9., dim));
         control(row, Aria::Button, group.name.clone(), cx)
             .on_press(cx.listener(move |sidebar, _, window, cx| sidebar.open_group(Some(at), window, cx)))
-            .on_mouse_down(MouseButton::Right, self.on_right(MenuTarget::Group(group.id.clone()), cx))
+            .on_mouse_down(MouseButton::Right, Self::on_right(MenuTarget::Group(group.id.clone()), cx))
             .into_any_element()
     }
 }

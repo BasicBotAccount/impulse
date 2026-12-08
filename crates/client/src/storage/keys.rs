@@ -28,8 +28,7 @@ pub mod by_ref {
 pub fn name(text: &str) -> String {
     let mut out = unbounded(text);
     if out.len() > MAX_PLAIN_NAME {
-        let digest = Sha256::digest(text.as_bytes());
-        let hash: String = digest[..8].iter().map(|byte| format!("{byte:02x}")).collect();
+        let hash = hex(&Sha256::digest(text.as_bytes())[..8]);
         out.truncate(MAX_PLAIN_NAME);
         let _ = write!(out, "~{hash}");
     }
@@ -73,7 +72,11 @@ pub(crate) fn random_hex<const N: usize>() -> String {
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(out, "{byte:02x}").unwrap_or_default();
+    }
+    out
 }
 
 fn escape(out: &mut String, byte: u8, escaped: bool) {

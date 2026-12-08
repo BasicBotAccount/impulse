@@ -26,8 +26,8 @@ use std::{ops::RangeInclusive, path::PathBuf, rc::Rc, sync::Arc, time::Instant};
 
 use client::map::player::Marker as PlayerLook;
 use gpui_kit::{
-    AnyElement, AnyView, App, Bounds, Context, Entity, FocusHandle, Font, FontWeight, HitboxBehavior, Hsla, IntoElement, MouseButton,
-    Pixels, Render, RenderImage, SharedString, Task, Window, canvas, div, prelude::*, px, rgb,
+    AnyElement, AnyView, App, Bounds, Context, Entity, FocusHandle, Font, FontWeight, HitboxBehavior, Hsla, IntoElement, Pixels, Render,
+    RenderImage, SharedString, Task, Window, canvas, div, prelude::*, px, rgb,
 };
 use model::{Map, Point};
 use rustc_hash::FxHashMap as HashMap;
@@ -37,7 +37,7 @@ use tweak_ui::{
 };
 
 use super::{
-    board::{Board, BoardEvent, plane},
+    board::{Board, BoardEvent, KeptCamera, plane},
     keys::STAGE,
     live::LiveMap,
     markers::{Images, MarkerPalette},
@@ -46,42 +46,11 @@ use super::{
 };
 use crate::{Load, ui::Look};
 use camera::{Camera, Glide, Pixel, extent};
+use input::Drag;
 use motion::Walk;
+use overlays::Menu;
 use pins::Marker;
 use tiles::Tiles;
-
-/// The camera as kept with the map's state: center and span, and the turn.
-pub type Kept = ((f64, f64, f64), f64);
-
-/// What the corner shows beside its buttons.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Menu {
-    Closed,
-    Layers,
-    More,
-}
-
-struct Drag {
-    button: MouseButton,
-    last: gpui_kit::Point<Pixels>,
-    moved: bool,
-    grip: Grip,
-}
-
-/// What a press drags: the map, its turn (Ctrl or the middle button) or one of the user's pins (Alt on it).
-enum Grip {
-    Pan,
-    Turn,
-    Pin(Moving),
-}
-
-/// A pin of the user's on its way: its tip keeps its offset from the cursor on the view, under a moving camera too.
-struct Moving {
-    id: Rc<str>,
-    // On the window: the stage may move under it.
-    cursor: gpui_kit::Point<Pixels>,
-    grab: Pixel,
-}
 
 /// What was worked out from the shown map's pins or points at them: forgotten with the map.
 #[derive(Default)]
@@ -283,10 +252,11 @@ impl Stage {
         self.focus.focus(window, cx);
     }
 
-    /// The camera's center, span and turn, to keep with the map's state.
-    pub fn view(&self) -> Option<Kept> {
+    /// The camera, to keep with the map's state.
+    pub fn view(&self) -> Option<KeptCamera> {
         // A turn on its way is kept as it ends.
-        self.camera.map(|camera| ((camera.center.x, camera.center.y, camera.span), self.turn.unwrap_or(camera.angle())))
+        let angle = |camera: &Camera| self.turn.unwrap_or(camera.angle());
+        self.camera.map(|camera| KeptCamera { x: camera.center.x, y: camera.center.y, span: camera.span, angle: angle(&camera) })
     }
 
     /// Lets go of what only an open map needs.
@@ -298,55 +268,6 @@ impl Stage {
         for image in self.stale.drain(..) {
             let _ = window.drop_image(image);
         }
-    }
-
-    /// Escape: the corner's menu or THIS SPOT; false when neither was open.
-    pub fn close_top(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.menu != Menu::Closed {
-            self.set_menu(Menu::Closed, window, cx);
-        } else if self.shown.target.is_some() {
-            self.close_spot(window, cx);
-        } else {
-            return false;
-        }
-        true
-    }
-
-    /// A focus in THIS SPOT, a Tab's, goes back to the map with it.
-    fn close_spot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.spot_focus.contains_focused(window, cx) {
-            self.focus.focus(window, cx);
-        }
-        self.shown.target = None;
-        cx.notify();
-    }
-
-    /// FOLLOW ME, while the map places the player.
-    fn toggle_follow(&mut self, cx: &mut Context<Self>) {
-        let board = self.board.read(cx);
-        if board.player.is_some() && matches!(&board.map, Load::Ready(map) if map.frame.is_some()) {
-            self.follow ^= true;
-            self.center_on_player();
-            cx.notify();
-        }
-    }
-
-    /// Opens `menu`, or closes it when it shows already.
-    fn toggle_menu(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_menu(if self.menu == menu { Menu::Closed } else { menu }, window, cx);
-    }
-
-    /// One menu at a time, the right click one too. A menu going with the focus in the corner gives the focus to the
-    /// map, where Escape and the map's keys still reach.
-    fn set_menu(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
-        if self.menu != menu && self.menu != Menu::Closed && self.corner_focus.contains_focused(window, cx) {
-            self.focus.focus(window, cx);
-        }
-        if menu != Menu::Closed {
-            self.shown.target = None;
-        }
-        self.menu = menu;
-        cx.notify();
     }
 
     /// A fresher copy of the same map keeps its tiles; its icons may have changed.

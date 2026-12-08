@@ -5,7 +5,7 @@ use gpui_kit::{App, BorderStyle, Bounds, Context, Div, Hsla, Window, component::
 use model::Point;
 use tweak_ui::{
     Text, tokens,
-    widgets::{Press, WithTip, clipped, icon, icon_button, pop, text as styled_text, tip},
+    widgets::{Press, WithTip, clipped, dot, icon, icon_button, pop, text as styled_text, tip},
 };
 
 use super::{
@@ -99,7 +99,7 @@ impl Stage {
             .min_w_0()
             .gap(tk.u(2.))
             .items_center()
-            .child(div().flex_none().size(px(8.)).rounded_full().bg(tk.color.accent.base))
+            .child(dot(tk.color.accent.base, 8.))
             .child(clipped("route-name", Text::Name, to.name.to_owned()).flex_1().min_w_0().text_color(tk.color.text_1));
         let way = h_flex()
             .flex_none()

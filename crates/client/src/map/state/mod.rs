@@ -34,14 +34,15 @@ pub use self::{
     layers::{Category, Face, Group, GroupDiff, Hide, Layers},
     own::{IconRef, Link, OwnCategory, OwnGroup, OwnIcon},
     packs::{Export, Pack, PackCounts, PackFile, PackFit, PackFound, PackInfo, PackShare},
-    replica::{Merged, Replica, Unread},
+    replica::Merged,
     stack::pack_of,
     view::{Builtin, Filters, Look, View},
     views::{CurrentView, SavedView},
 };
 // The sync's tests merge without a claim; the app goes through `Claim::merge`.
 #[cfg(test)]
-pub(crate) use self::replica::merge_documents;
+pub(crate) use self::replica::merge_files;
+pub(crate) use self::replica::{Replica, Unread, readable};
 use self::{ident::Ident, legacy::Parts};
 use crate::storage::{self, MapFiles, Paths, Stored};
 
@@ -212,10 +213,10 @@ impl Saved {
         gate::wait(id);
         let files = paths.map_files(id);
         // Kept in memory only: the older file stays for the next load to try again, nothing written over it.
-        if let Err(failed) = take_over(paths, id, &files, || View::first(map)) {
+        if let Err(failed) = take_over(paths, id, &files) {
             let (e, parts) = *failed;
             log::warn!("map state not taken over: {e:#}");
-            return Self::memory(parts);
+            return Self::memory(parts.unwrap_or_else(|| Parts { view: View::first(map), ..Parts::default() }));
         }
         let mut ident = Ident::load(files.ident(), id);
         // A folder of an older build is named now, not at the next change.
@@ -235,7 +236,7 @@ impl Saved {
     /// that cannot be, and the map is left to its next load. Blocking.
     pub(crate) fn open(paths: &Paths, id: &Ref) -> Option<Self> {
         let files = paths.map_files(id);
-        if let Err(failed) = take_over(paths, id, &files, View::default) {
+        if let Err(failed) = take_over(paths, id, &files) {
             log::warn!("map state not taken over: {:#}", failed.0);
             return None;
         }
@@ -397,23 +398,22 @@ impl Saved {
 }
 
 /// Moves in what an older build kept for map `id`, when this one has no folder for it (blocking, tiny). An error holds
-/// what was read and not moved.
-fn take_over(paths: &Paths, id: &Ref, files: &MapFiles, first: impl FnOnce() -> View) -> Result<(), Box<(anyhow::Error, Parts)>> {
+/// what was read and not moved, if anything was.
+fn take_over(paths: &Paths, id: &Ref, files: &MapFiles) -> Result<(), Box<(anyhow::Error, Option<Parts>)>> {
     if !files.dir().is_dir()
         && let Some(full) = paths.unbounded_map_dir(id).filter(|dir| dir.is_dir())
         && let Err(e) = std::fs::rename(&full, files.dir())
     {
         // Not made again under the short name: that would hide the folder that is there.
-        let parts = Parts { view: first(), ..Parts::default() };
-        return Err(Box::new((anyhow::Error::new(e).context("map state folder not moved to its shorter name"), parts)));
+        return Err(Box::new((anyhow::Error::new(e).context("map state folder not moved to its shorter name"), None)));
     }
     if files.dir().is_dir() {
         return Ok(());
     }
     match legacy::read(&paths.map_state(), id) {
         Ok(None) => Ok(()),
-        Ok(Some(parts)) => legacy::publish(&parts, files).map_err(|e| Box::new((e, parts))),
-        Err(e) => Err(Box::new((e.into(), Parts { view: first(), ..Parts::default() }))),
+        Ok(Some(parts)) => legacy::publish(&parts, files).map_err(|e| Box::new((e, Some(parts)))),
+        Err(e) => Err(Box::new((e.into(), None))),
     }
 }
 

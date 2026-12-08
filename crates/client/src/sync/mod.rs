@@ -13,12 +13,13 @@ mod tests;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
+    io::Read,
     path::PathBuf,
     time::Instant,
 };
 
 use blocking::unblock;
-use model::{Cloud, Failure, Object, Ref};
+use model::{Cloud, Failure, FailureKind, Object, Ref};
 
 pub use self::cursor::Cursor;
 use self::cursor::Skipped;
@@ -212,8 +213,15 @@ async fn read(cloud: &dyn Cloud, object: &Object) -> Result<Result<bundle::Opene
     if object.size > bundle::MAX_BUNDLE {
         return Ok(Err(Unread::Damaged(format!("{} bytes, past the bound", object.size))));
     }
-    let packed = cloud.get(&object.handle).await?;
-    Ok(unblock(move || bundle::open(&packed)).await)
+    let body = cloud.open(&object.handle).await?;
+    unblock(move || {
+        let mut packed = Vec::new();
+        // A read that breaks is the connection's, not the bundle's: it is not skipped for it.
+        let broke = |e: std::io::Error| Failure { detail: format!("read a bundle: {}", e.kind()), ..Failure::new(FailureKind::Offline) };
+        body.take(bundle::MAX_BUNDLE + 1).read_to_end(&mut packed).map_err(broke)?;
+        Ok(bundle::open(&packed))
+    })
+    .await
 }
 
 /// This PC's bundle `name` of the maps `ours`, written unless the store already has it, and its repeats removed.

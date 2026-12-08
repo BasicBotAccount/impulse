@@ -9,7 +9,7 @@ use std::{
 use model::Ref;
 use serde::{Deserialize, Serialize};
 
-use crate::storage::{Paths, Stored, text_of};
+use crate::storage::{MapFiles, Paths, Stored, text_of};
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -52,7 +52,7 @@ pub fn known(paths: &Paths) -> io::Result<Vec<Known>> {
     let mut known = Vec::new();
     for source in folders(&paths.map_data())? {
         for folder in folders(&source)? {
-            let ident = Stored::<Ident>::load(folder.join("ident.json"));
+            let ident = Stored::<Ident>::load(MapFiles::at(folder.clone()).ident());
             let named = || {
                 let (source, map) = (folder.parent()?.file_name()?.to_str()?, folder.file_name()?.to_str()?);
                 Ref::parse(&format!("{}:{}", text_of(source)?, text_of(map)?))

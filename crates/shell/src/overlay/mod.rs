@@ -11,6 +11,7 @@ mod hud;
 mod in_game;
 mod inside;
 mod keys;
+mod layout;
 mod notes;
 mod over;
 mod settings;

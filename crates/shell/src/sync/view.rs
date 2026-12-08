@@ -7,7 +7,6 @@ use client::sync::{Held, Step};
 use gpui_kit::{
     App, Context, Div, Entity, IntoElement, Render, SharedString, Task, Window,
     component::{h_flex, v_flex},
-    div,
     prelude::*,
     px,
 };
@@ -16,20 +15,19 @@ use model::FailureKind;
 use tweak_ui::{
     Role, Text, tokens,
     widgets::{
-        Press, Shade, Size, Variant, button, button_with_icon, callout, clipped, hint, icon, progress, spinner, switch, text as drawn,
-        title,
+        Callout, Press, Progress, Shade, Size, Variant, button, button_with_icon, callout, clipped, hint, icon, progress, spinner, switch,
+        text as drawn, tile, title,
     },
 };
 
 use super::{Status, Syncer};
 use crate::{
     about::Link,
-    resources::{entry, sized},
-    settings::{label, row},
+    settings::{entry, label, row},
     ui::{
         assets::Icon,
         key,
-        text::{t, tf},
+        text::{sized, t, tf},
     },
 };
 
@@ -55,6 +53,17 @@ fn synced(cx: &App, age: Duration) -> SharedString {
     }
 }
 
+/// What a round is doing: asking the store, the map or file it is at, writing.
+fn doing(step: Option<Step>, cx: &App) -> SharedString {
+    let counted = |key, done: usize, of: usize| tf(cx, key, &[("done", Arg::Num(done as f64)), ("of", Arg::Num(of as f64))]);
+    match step {
+        Some(Step::Maps { done, of }) => counted(key::SYNC_ABOUT_PROGRESS, done + 1, of),
+        Some(Step::Files { done, of }) => counted(key::SYNC_ABOUT_FILES, done, of),
+        Some(Step::Writing) => t(cx, key::SYNC_ABOUT_WRITING),
+        None => t(cx, key::SYNC_ABOUT_CHECKING),
+    }
+}
+
 /// Each kind's one color in the bar and the legend.
 fn maps_shade(cx: &App) -> Shade {
     Shade::Solid(tokens(cx).color.series[0])
@@ -68,45 +77,47 @@ impl Render for SyncView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tk = tokens(cx);
         let sync = self.sync.read(cx);
-        let (status, email, refused) = (sync.status(), sync.email().map(str::to_owned), sync.refused());
+        let (status, email, refused, age) = (sync.status(), sync.email().map(str::to_owned), sync.refused(), sync.age());
         let page = v_flex().px(tk.u(4.5)).py(tk.u(2.5)).gap(tk.u(1.5));
         let Some(email) = email.filter(|_| status != Status::Waiting) else {
             self._tick = Task::ready(());
             return self.disconnected(status, refused, page, cx).into_any_element();
         };
-        let (progress_now, age, stored, auto) = (sync.progress(), sync.age(), sync.stored(), sync.auto(cx));
-        let (quota, media, no_room) = (sync.quota(), sync.media(cx), sync.no_room());
-        let settings = sync.settings().clone();
         // The age is worded to the minute: the next minute draws it again, while it shows.
         self._tick = match age.filter(|_| status == Status::Synced) {
-            Some(age) => {
-                let wait = Duration::from_secs(61 - age.as_secs() % 60);
-                cx.spawn(async move |view, cx| {
-                    cx.background_executor().timer(wait).await;
-                    view.update(cx, |_, cx| cx.notify()).ok();
-                })
-            }
+            Some(age) => cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(Duration::from_secs(61 - age.as_secs() % 60)).await;
+                view.update(cx, |_, cx| cx.notify()).ok();
+            }),
             None => Task::ready(()),
         };
+        let ((held, held_bar), [maps, files]) = (self.held(cx), self.kinds(cx));
+        page.child(self.account(email, cx))
+            .child(self.state(status, cx))
+            .children(self.busy_bar(status, cx))
+            .children(self.warning(status, cx))
+            .child(held)
+            .children(held_bar)
+            .child(maps)
+            .child(files)
+            .child(self.auto_row(cx))
+            .into_any_element()
+    }
+}
 
+impl SyncView {
+    /// The account: its initial, its address and DISCONNECT.
+    fn account(&self, email: String, cx: &Context<Self>) -> Div {
+        let tk = tokens(cx);
         let initial = email.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
-        let tone = tk.color.tone(Role::Accent);
-        let avatar = div()
-            .size(px(36.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(tone.soft)
-            .border_1()
-            .border_color(tone.edge)
-            .child(drawn(Text::Heading, initial, cx).text_color(tone.ink));
-        let lead = h_flex()
+        let disconnect = button("sync-disconnect", t(cx, key::SYNC_DISCONNECT), Variant::Ghost, Role::Neutral, Size::Sm, cx)
+            .on_press(cx.listener(|view, _, _, cx| view.sync.update(cx, |sync, cx| sync.disconnect(cx))));
+        h_flex()
             .gap(tk.u(3.))
             .pb(tk.u(3.))
             .border_b_1()
             .border_color(tk.color.stroke_1)
-            .child(avatar)
+            .child(tile(Role::Accent, 36., cx).child(drawn(Text::Heading, initial, cx)))
             .child(
                 v_flex()
                     .flex_1()
@@ -114,117 +125,123 @@ impl Render for SyncView {
                     .child(clipped("sync-address", Text::Body, email).text_color(tk.color.text_1))
                     .child(hint(t(cx, key::SYNC_CONNECTED), cx)),
             )
-            .child(button("sync-disconnect", t(cx, key::SYNC_DISCONNECT), Variant::Ghost, Role::Neutral, Size::Sm, cx).on_press(
-                cx.listener(|view, _, _, cx| {
-                    view.sync.update(cx, |sync, cx| sync.disconnect(cx));
-                }),
-            ));
+            .child(disconnect)
+    }
 
-        // What the line says and the tone of its mark. A retry that waits for a timer says so only while one runs.
+    /// How the sync stands, with SYNC NOW, or RECONNECT once Google refused the sign-in.
+    fn state(&self, status: Status, cx: &Context<Self>) -> Div {
+        let tk = tokens(cx);
+        let sync = self.sync.read(cx);
+        // A retry that waits for a timer says so only while one runs.
+        let auto = sync.auto(cx);
         let either = |by_itself, by_hand| t(cx, if auto { by_itself } else { by_hand });
         let (about, mark) = match status {
-            Status::Syncing => {
-                let counted = |key, done: usize, of: usize| tf(cx, key, &[("done", Arg::Num(done as f64)), ("of", Arg::Num(of as f64))]);
-                let about = match progress_now {
-                    Some(Step::Maps { done, of }) => counted(key::SYNC_ABOUT_PROGRESS, done + 1, of),
-                    Some(Step::Files { done, of }) => counted(key::SYNC_ABOUT_FILES, done, of),
-                    Some(Step::Writing) => t(cx, key::SYNC_ABOUT_WRITING),
-                    None => t(cx, key::SYNC_ABOUT_CHECKING),
-                };
-                (about, Role::Info)
-            }
+            Status::Syncing => (doing(sync.progress(), cx), Role::Info),
             Status::Offline => (either(key::SYNC_ABOUT_OFFLINE, key::SYNC_ABOUT_OFFLINE_MANUAL), Role::Neutral),
             Status::SignedOut | Status::Full => (SharedString::default(), Role::Warning),
             Status::Failed => (either(key::SYNC_ABOUT_FAILED, key::SYNC_ABOUT_FAILED_MANUAL), Role::Danger),
             Status::Unchecked => (either(key::SYNC_ABOUT_PENDING, key::SYNC_ABOUT_UNCHECKED), Role::Neutral),
             _ => (either(key::SYNC_ABOUT_SYNCED, key::SYNC_ABOUT_MANUAL), Role::Accent),
         };
-        let name = match age {
+        let name = match sync.age() {
             Some(age) if status == Status::Synced => synced(cx, age),
             _ => status.caption().map(|key| t(cx, key)).unwrap_or_default(),
         };
-        let (busy, reconnect) = (status == Status::Syncing, status == Status::SignedOut);
+        let reconnect = status == Status::SignedOut;
         let offer = if reconnect {
             button("sync-now", t(cx, key::SYNC_RECONNECT), Variant::Solid, Role::Accent, Size::Sm, cx)
         } else {
             button_with_icon("sync-now", t(cx, key::SYNC_NOW), Icon::Sync.path(), Variant::Outline, Role::Neutral, Size::Sm, cx)
         };
-        let line = h_flex()
+        h_flex()
             .min_h(px(52.))
             .gap(tk.u(3.))
             .border_b_1()
             .border_color(tk.color.stroke_1)
-            .child(div().size(px(8.)).flex_none().bg(tk.color.tone(mark).ink))
+            .child(Shade::Solid(tk.color.tone(mark).ink).square(8.))
             .child(label(name, about, cx).flex_1().min_w_0())
             .child(offer.on_press_unless(
-                busy,
+                status == Status::Syncing,
                 cx.listener(move |view, _, _, cx| {
                     view.sync.update(cx, |sync, cx| if reconnect { sync.connect(cx) } else { sync.sync_now(cx) });
                 }),
-            ));
-        // Reading and writing the store have no end in sight; the maps and the files go one by one.
-        let bar = busy.then(|| {
-            let share = match progress_now {
-                Some(Step::Maps { done, of } | Step::Files { done, of }) => Some(done as f32 / of.max(1) as f32),
-                _ => None,
-            };
-            let bar = progress("sync-progress", t(cx, key::SYNC_STATE_SYNCING), share.unwrap_or_default());
-            let bar = bar.role(Role::Info).thin().mt(tk.u(1.));
-            if share.is_none() { bar.indeterminate() } else { bar }
-        });
-        let note = |title, about| callout(Role::Warning, t(cx, title)).description(t(cx, about)).mt(tk.u(1.5));
-        let warning = match status {
-            Status::SignedOut => Some(note(key::SYNC_SIGNED_OUT_TITLE, key::SYNC_SIGNED_OUT_HINT)),
-            Status::Full => Some(note(key::SYNC_FULL_TITLE, key::SYNC_FULL_HINT)),
-            _ if no_room && media => Some(note(key::SYNC_FULL_TITLE, key::SYNC_FILES_FULL_HINT)),
+            ))
+    }
+
+    /// While a round runs. Reading and writing the store have no end in sight; the maps and the files go one by one.
+    fn busy_bar(&self, status: Status, cx: &App) -> Option<Progress> {
+        if status != Status::Syncing {
+            return None;
+        }
+        let share = match self.sync.read(cx).progress() {
+            Some(Step::Maps { done, of } | Step::Files { done, of }) => Some(done as f32 / of.max(1) as f32),
             _ => None,
         };
+        let bar = progress("sync-progress", t(cx, key::SYNC_STATE_SYNCING), share.unwrap_or_default());
+        let bar = bar.role(Role::Info).thin().mt(tokens(cx).u(1.));
+        Some(if share.is_none() { bar.indeterminate() } else { bar })
+    }
 
-        // What the store holds, as a bar of its kinds and a legend: each kind with its size and whether it goes.
-        let kept_of = match quota {
+    /// Why rounds stop, or why the files wait.
+    fn warning(&self, status: Status, cx: &App) -> Option<Callout> {
+        let sync = self.sync.read(cx);
+        let note = |title, about| callout(Role::Warning, t(cx, title)).description(t(cx, about)).mt(tokens(cx).u(1.5));
+        match status {
+            Status::SignedOut => Some(note(key::SYNC_SIGNED_OUT_TITLE, key::SYNC_SIGNED_OUT_HINT)),
+            Status::Full => Some(note(key::SYNC_FULL_TITLE, key::SYNC_FULL_HINT)),
+            _ if sync.no_room() && sync.media(cx) => Some(note(key::SYNC_FULL_TITLE, key::SYNC_FILES_FULL_HINT)),
+            _ => None,
+        }
+    }
+
+    /// What the store holds, of what the account may hold, and a bar of its kinds.
+    fn held(&self, cx: &App) -> (Div, Option<Progress>) {
+        let tk = tokens(cx);
+        let sync = self.sync.read(cx);
+        let stored = sync.stored();
+        let kept_of = match sync.quota() {
             Some(bytes) => tf(cx, key::SYNC_IN_DRIVE_OF, &[("size", Arg::Str(&sized(cx, bytes)))]),
             None => t(cx, key::SYNC_IN_DRIVE_HINT),
         };
         let total = stored.map(|held| held.maps + held.files);
-        let held =
+        let line =
             row(t(cx, key::SYNC_IN_DRIVE), kept_of, cx).mt(tk.u(2.)).border_b_0().children(total.map(|bytes| title(sized(cx, bytes), cx)));
-        let bar_of_kinds = stored.map(|held| {
+        let bar = stored.map(|held| {
             let share = |bytes: u64| bytes as f32 / (held.maps + held.files).max(1) as f32;
             let parts = [(share(held.maps), maps_shade(cx)), (share(held.files), files_shade(cx))];
             progress("sync-held", t(cx, key::SYNC_IN_DRIVE), 0.).parts(parts).mb(tk.u(1.))
         });
+        (line, bar)
+    }
+
+    /// The bar's legend: each kind with its size; the maps always go, the pictures and clips by their switch.
+    fn kinds(&self, cx: &App) -> [Div; 2] {
+        let sync = self.sync.read(cx);
+        let (stored, media, settings) = (sync.stored(), sync.media(cx), sync.settings().clone());
         let size = |bytes: fn(Held) -> u64| stored.map(|held| sized(cx, bytes(held))).unwrap_or_default();
         let maps = entry(Some(maps_shade(cx)), t(cx, key::SYNC_KIND_MAPS), t(cx, key::SYNC_KIND_MAPS_HINT), size(|held| held.maps), cx)
             .child(switch("sync-kind-maps", t(cx, key::SYNC_KIND_MAPS), true, cx).disabled(true));
-        let media_settings = settings.clone();
+        // Turned on, `Syncer` sends what waits now.
+        let files_switch = switch("sync-kind-files", t(cx, key::SYNC_KIND_FILES), media, cx).on_press(move |_, _, cx| {
+            settings.update(cx, |settings, cx| settings.edit(|prefs| prefs.sync.media = !media, cx));
+        });
         let files =
-            entry(Some(files_shade(cx)), t(cx, key::SYNC_KIND_FILES), t(cx, key::SYNC_KIND_FILES_HINT), size(|held| held.files), cx).child(
-                switch("sync-kind-files", t(cx, key::SYNC_KIND_FILES), media, cx).on_press(cx.listener(move |view, _, _, cx| {
-                    media_settings.update(cx, |settings, cx| settings.edit(|prefs| prefs.sync.media = !media, cx));
-                    // Turned on: what waits goes now, not at the next round.
-                    if !media {
-                        view.sync.update(cx, |sync, cx| sync.sync_now(cx));
-                    }
-                })),
-            );
-        page.child(lead)
-            .child(line)
-            .children(bar)
-            .children(warning)
-            .child(held)
-            .children(bar_of_kinds)
-            .child(maps)
-            .child(files)
-            .child(row(t(cx, key::SYNC_AUTO), t(cx, key::SYNC_AUTO_HINT), cx).border_b_0().child(
-                switch("sync-auto", t(cx, key::SYNC_AUTO), auto, cx).on_press(move |_, _, cx| {
-                    settings.update(cx, |settings, cx| settings.edit(|prefs| prefs.sync.auto = !auto, cx));
-                }),
-            ))
-            .into_any_element()
+            entry(Some(files_shade(cx)), t(cx, key::SYNC_KIND_FILES), t(cx, key::SYNC_KIND_FILES_HINT), size(|held| held.files), cx)
+                .child(files_switch);
+        [maps, files]
     }
-}
 
-impl SyncView {
+    /// Rounds by themselves, or SYNC NOW only.
+    fn auto_row(&self, cx: &App) -> Div {
+        let sync = self.sync.read(cx);
+        let (auto, settings) = (sync.auto(cx), sync.settings().clone());
+        row(t(cx, key::SYNC_AUTO), t(cx, key::SYNC_AUTO_HINT), cx).border_b_0().child(
+            switch("sync-auto", t(cx, key::SYNC_AUTO), auto, cx).on_press(move |_, _, cx| {
+                settings.update(cx, |settings, cx| settings.edit(|prefs| prefs.sync.auto = !auto, cx));
+            }),
+        )
+    }
+
     /// No account, or the browser has the sign-in: what this is and what it takes, one button.
     fn disconnected(&self, status: Status, refused: Option<FailureKind>, page: Div, cx: &mut Context<Self>) -> Div {
         let tk = tokens(cx);
@@ -245,32 +262,23 @@ impl SyncView {
             v_flex().child(connect.on_press(cx.listener(|view, _, _, cx| view.sync.update(cx, |sync, cx| sync.connect(cx)))))
         };
         let said = |text: SharedString| hint(text, cx).text_color(tk.color.warning.ink);
-        let tile = div()
-            .size(px(48.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(tone.soft)
-            .border_1()
-            .border_color(tone.edge)
-            .child(icon(Icon::Cloud.path(), 22., tone.ink));
-        let head = h_flex().gap(tk.u(4.)).items_start().child(tile).child(
-            v_flex()
-                .gap(tk.u(1.))
-                .min_w_0()
-                .child(title(t(cx, key::SYNC_TITLE), cx))
-                .child(hint(t(cx, key::SYNC_INTRO), cx))
-                .when_some(refused, |column, kind| {
-                    let text = match kind {
-                        FailureKind::Refused => key::SYNC_REFUSED,
-                        FailureKind::Offline => key::SYNC_UNREACHABLE,
-                        _ => key::SYNC_NOT_CONNECTED,
-                    };
-                    column.child(said(t(cx, text)))
-                })
-                .child(controls.mt(tk.u(3.))),
-        );
+        let head =
+            h_flex().gap(tk.u(4.)).items_start().child(tile(Role::Accent, 48., cx).child(icon(Icon::Cloud.path(), 22., tone.ink))).child(
+                v_flex()
+                    .gap(tk.u(1.))
+                    .min_w_0()
+                    .child(title(t(cx, key::SYNC_TITLE), cx))
+                    .child(hint(t(cx, key::SYNC_INTRO), cx))
+                    .when_some(refused, |column, kind| {
+                        let text = match kind {
+                            FailureKind::Refused => key::SYNC_REFUSED,
+                            FailureKind::Offline => key::SYNC_UNREACHABLE,
+                            _ => key::SYNC_NOT_CONNECTED,
+                        };
+                        column.child(said(t(cx, text)))
+                    })
+                    .child(controls.mt(tk.u(3.))),
+            );
         // Each a promise the sync keeps: a check before it.
         let facts = v_flex().gap(tk.u(2.)).py(tk.u(3.)).children(
             [key::SYNC_NOTE_FOLDER, key::SYNC_NOTE_NEWEST, key::SYNC_NOTE_DISCONNECT].map(|text| {

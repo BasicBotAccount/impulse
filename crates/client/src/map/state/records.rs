@@ -106,9 +106,11 @@ pub(super) fn merge_records<T: Record + Serialize + Clone>(records: &mut Vec<T>,
     changed
 }
 
+/// `merge_records`' order. The text is made only for a tie: a merge compares every record a document shares with ours.
 fn wins<T: Record + Serialize>(theirs: &T, ours: &T) -> bool {
-    let rank = |record: &T| (record.updated(), record.deleted(), serde_json::to_string(record).unwrap_or_default());
-    rank(theirs) > rank(ours)
+    let text = |record: &T| serde_json::to_string(record).unwrap_or_default();
+    let stamped = |record: &T| (record.updated(), record.deleted());
+    stamped(theirs).cmp(&stamped(ours)).then_with(|| text(theirs).cmp(&text(ours))).is_gt()
 }
 
 pub(super) fn live<T: Record>(records: &[T]) -> impl DoubleEndedIterator<Item = &T> + Clone {

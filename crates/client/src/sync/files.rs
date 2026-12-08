@@ -42,8 +42,10 @@ enum Move {
 enum Outcome {
     Brought,
     Sent(u64),
-    /// Not moved this round, and why, when it is a failure.
-    Left(Option<String>),
+    /// Not moved this round: no copy of the store was its bytes, or the store has no room.
+    Skipped,
+    /// Not moved this round, and why.
+    Failed(String),
 }
 
 /// A move's outcome and the store's copies it found not to be their name's bytes.
@@ -125,11 +127,11 @@ pub(super) async fn carry(
                 report.sent += 1;
                 report.stored.files += size;
             }
-            Outcome::Left(Some(why)) => {
+            Outcome::Failed(why) => {
                 log::warn!("{why}");
                 report.failed += 1;
             }
-            Outcome::Left(None) => {}
+            Outcome::Skipped => {}
         }
         done += 1;
         at(done, of);
@@ -152,7 +154,7 @@ async fn bring(cloud: &dyn Cloud, dir: &Path, name: String, copies: Vec<Object>)
             Ok(body) => body,
             Err(failure) if round_ending(&failure) => return Moved { refused, outcome: Err(failure) },
             Err(failure) => {
-                return Moved { refused, outcome: Ok(Outcome::Left(Some(format!("a file of the store not opened: {failure}")))) };
+                return Moved { refused, outcome: Ok(Outcome::Failed(format!("a file of the store not opened: {failure}"))) };
             }
         };
         let (kept, file, most) = (dir.to_owned(), name.clone(), object.size);
@@ -169,11 +171,11 @@ async fn bring(cloud: &dyn Cloud, dir: &Path, name: String, copies: Vec<Object>)
                 refused.push((object, format!("{e:#}")));
                 continue;
             }
-            Err(e) => Ok(Outcome::Left(Some(format!("a file of the store not kept: {e:#}")))),
+            Err(e) => Ok(Outcome::Failed(format!("a file of the store not kept: {e:#}"))),
         };
         return Moved { refused, outcome };
     }
-    Moved { refused, outcome: Ok(Outcome::Left(None)) }
+    Moved { refused, outcome: Ok(Outcome::Skipped) }
 }
 
 /// Removes the store's files `unnamed` (no map names them) once rounds found them so for `GRACE_MS`. Only a round that
@@ -214,15 +216,15 @@ pub(super) async fn sweep(
 /// `name` to the store, unless it said it has no room (`full`, then no more is sent this round).
 async fn send(cloud: &dyn Cloud, dir: &Path, name: String, full: &Cell<bool>) -> Result<Outcome, Failure> {
     if full.get() {
-        return Ok(Outcome::Left(None));
+        return Ok(Outcome::Skipped);
     }
     match cloud.upload(&format!("{PREFIX}{name}"), media::path(dir, &name)).await {
         Ok(object) => Ok(Outcome::Sent(object.size)),
         Err(failure) if round_ending(&failure) => Err(failure),
         Err(failure) if failure.kind == FailureKind::Full => {
             full.set(true);
-            Ok(Outcome::Left(None))
+            Ok(Outcome::Skipped)
         }
-        Err(failure) => Ok(Outcome::Left(Some(format!("a file not sent: {failure}")))),
+        Err(failure) => Ok(Outcome::Failed(format!("a file not sent: {failure}"))),
     }
 }

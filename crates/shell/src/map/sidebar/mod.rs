@@ -91,7 +91,10 @@ impl Sidebar {
             }
         })
         .detach();
-        let relabel = cx.observe_global_in::<Texts>(window, |sidebar, window, cx| sidebar.relabel(window, cx));
+        let relabel = cx.observe_global_in::<Texts>(window, |sidebar, window, cx| {
+            sidebar.reword();
+            sidebar.relabel(window, cx);
+        });
         cx.observe_in(&board, window, |sidebar, board, window, cx| {
             if board.read(cx).scope().is_some() != sidebar.labeled {
                 sidebar.relabel(window, cx);

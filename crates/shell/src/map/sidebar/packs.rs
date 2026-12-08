@@ -56,7 +56,7 @@ impl Sidebar {
                 }),
                 cx,
             )
-            .on_mouse_down(MouseButton::Right, self.on_right(MenuTarget::Pack(id.clone()), cx));
+            .on_mouse_down(MouseButton::Right, Self::on_right(MenuTarget::Pack(id.clone()), cx));
             rows.push(header.into_any_element());
             if open {
                 // An off pack's groups are not in the layers: none of its pins is listed.

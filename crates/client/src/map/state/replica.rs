@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, ensure};
 use model::Ref;
 use serde::{Deserialize, Serialize};
 
@@ -49,18 +49,23 @@ impl fmt::Display for Unread {
     }
 }
 
+impl std::error::Error for Unread {}
+
+/// Whether `head` (JSON with a `v`) is of a format up to `newest`, which this build reads.
+pub(crate) fn readable(head: &[u8], newest: u32) -> Result<(), Unread> {
+    #[derive(Deserialize)]
+    struct Head {
+        v: u32,
+    }
+    let head: Head = serde_json::from_slice(head).map_err(|e| Unread::Damaged(e.to_string()))?;
+    if head.v > newest { Err(Unread::Newer) } else { Ok(()) }
+}
+
 impl Replica {
     /// A document read from where another PC kept it, checked.
     pub fn parse(bytes: &[u8]) -> Result<Self, Unread> {
-        #[derive(Deserialize)]
-        struct Head {
-            v: u32,
-        }
+        readable(bytes, VERSION)?;
         let damaged = |why: &dyn fmt::Display| Unread::Damaged(why.to_string());
-        let head: Head = serde_json::from_slice(bytes).map_err(|e| damaged(&e))?;
-        if head.v > VERSION {
-            return Err(Unread::Newer);
-        }
         let mut replica: Self = serde_json::from_slice(bytes).map_err(|e| damaged(&e))?;
         replica.check().map_err(|e| damaged(&format_args!("{e:#}")))?;
         replica.mine.sort();
@@ -114,31 +119,15 @@ pub struct Merged {
     pub media: Vec<String>,
 }
 
-impl From<&Replica> for Merged {
-    fn from(replica: &Replica) -> Self {
-        Self { bytes: replica.bytes(), media: replica.media().map(str::to_owned).collect() }
-    }
-}
-
 /// Merges the documents other PCs wrote into map `id`'s files, a map no board holds, and gives what this PC then holds.
 /// Nothing is written when nothing is new. Blocking.
-fn merge_files(paths: &Paths, id: &Ref, replicas: &[Replica]) -> Result<Replica> {
+pub(crate) fn merge_files(paths: &Paths, id: &Ref, documents: &[Vec<u8>]) -> Result<Merged> {
     let mut saved = Saved::open(paths, id).context("the map's older state is not taken over")?;
     ensure!(saved.progress.saves() && saved.mine.saves(), "the map's state is of another version");
-    let mut changed = false;
-    for replica in replicas {
-        changed |= saved.merge(replica);
-    }
-    if changed {
+    if saved.merge_documents(documents)? {
         saved.commit()?;
     }
-    Ok(saved.replica(id))
-}
-
-/// `merge_files` for a worker thread, which a `Replica` (it holds `Rc`s) cannot cross: documents go as their bytes.
-pub fn merge_documents(paths: &Paths, id: &Ref, documents: &[Vec<u8>]) -> Result<Merged> {
-    let replicas = documents.iter().map(|bytes| Replica::parse(bytes).map_err(|e| anyhow!("{e}"))).collect::<Result<Vec<_>>>()?;
-    Ok(Merged::from(&merge_files(paths, id, &replicas)?))
+    Ok(saved.merged(id))
 }
 
 impl Preset {
@@ -152,16 +141,33 @@ impl Preset {
 }
 
 impl Saved {
+    /// What this PC holds of map `id` once merged.
+    pub fn merged(&self, id: &Ref) -> Merged {
+        let replica = self.replica(id);
+        Merged { bytes: replica.bytes(), media: replica.media().map(str::to_owned).collect() }
+    }
+
     /// This PC's state of map `id` as the document another PC reads.
-    pub fn replica(&self, id: &Ref) -> Replica {
+    pub(crate) fn replica(&self, id: &Ref) -> Replica {
         let mut mine = (*self.mine).clone();
         mine.pack = None;
         mine.sort();
         Replica { v: VERSION, map: id.to_string(), progress: (*self.progress).clone(), mine }
     }
 
+    /// Takes in documents other PCs wrote, as bytes (a `Replica` holds `Rc`s and does not cross threads): all read before
+    /// any is merged. Whether anything changed.
+    pub fn merge_documents(&mut self, documents: &[Vec<u8>]) -> Result<bool> {
+        let replicas = documents.iter().map(|bytes| Replica::parse(bytes)).collect::<Result<Vec<_>, _>>()?;
+        let mut changed = false;
+        for replica in &replicas {
+            changed |= self.merge(replica);
+        }
+        Ok(changed)
+    }
+
     /// Takes in what `replica` has newer or lacks; nothing here is removed. Whether anything changed.
-    pub fn merge(&mut self, replica: &Replica) -> bool {
+    fn merge(&mut self, replica: &Replica) -> bool {
         let (mut progress, mut mine) = ((*self.progress).clone(), (*self.mine).clone());
         let mut marks = false;
         for (ours, theirs) in progress.marks_mut().into_iter().zip(replica.progress.marks()) {

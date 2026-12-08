@@ -7,14 +7,13 @@ use gpui_kit::{
     component::{h_flex, v_flex},
     div,
     prelude::*,
-    px,
 };
 use tweak_ui::{
     Role, Text, tokens,
-    widgets::{Press, Size, Variant, clipped, panel, pressable, text},
+    widgets::{Press, Size, Variant, clipped, dot, panel, pressable, text},
 };
 
-use super::{Layer, Slot, toast::hint};
+use super::{Layer, Slot, caps::key_hint};
 use crate::{
     map::{Maps, Tracking, Walked, reading},
     ui::{key, text::t},
@@ -42,7 +41,7 @@ impl TrackStrip {
 
     /// NEXT UNFOUND with its key at the end, a click in the dock.
     fn next(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        hint(&self.layer, Slot::TrackNext, NEXT, key::MAP_ROUTE_NEXT, (self.docked, true), cx)
+        key_hint(&self.layer, Slot::TrackNext, NEXT, key::MAP_ROUTE_NEXT, (self.docked, true), cx)
     }
 
     fn stop(&self, cx: &Context<Self>) -> AnyElement {
@@ -70,7 +69,7 @@ impl Render for TrackStrip {
                     .min_w_0()
                     .items_center()
                     .gap(tk.u(2.))
-                    .child(div().flex_none().size(px(8.)).rounded_full().bg(tk.color.accent.base))
+                    .child(dot(tk.color.accent.base, 8.))
                     .child(clipped("track-name", Text::Name, name).flex_1().min_w_0());
                 let hints = v_flex().gap(tk.u(1.5)).children(self.next(cx)).children(self.docked.then(|| self.stop(cx)));
                 card.child(head).child(text(Text::Meta, words, cx).text_color(tk.color.text_2)).child(hints)

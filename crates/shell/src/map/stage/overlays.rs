@@ -16,8 +16,9 @@ use tweak_ui::{
     widgets::{Anchor, Press, Side, WithTip, anchor_if, control as kit_control, icon, pop, radio_group, rule, switch, text, tip},
 };
 
-use super::{Menu, Stage, input::KEY_ZOOM, player::player_menu};
+use super::{Stage, input::KEY_ZOOM, player::player_menu};
 use crate::{
+    Load,
     map::{
         BUTTON, MARGIN,
         board::Board,
@@ -42,7 +43,64 @@ const CHIP_PICTURE: f32 = 146.;
 const CHIP_TEXT: f32 = 76.;
 const LAYERS_WIDTH: f32 = 260.;
 
+/// What the corner shows beside its buttons.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Menu {
+    Closed,
+    Layers,
+    More,
+}
+
 impl Stage {
+    /// Escape: the corner's menu or THIS SPOT; false when neither was open.
+    pub fn close_top(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.menu != Menu::Closed {
+            self.set_menu(Menu::Closed, window, cx);
+        } else if self.shown.target.is_some() {
+            self.close_spot(window, cx);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// A focus in THIS SPOT, a Tab's, goes back to the map with it.
+    pub(super) fn close_spot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.spot_focus.contains_focused(window, cx) {
+            self.focus.focus(window, cx);
+        }
+        self.shown.target = None;
+        cx.notify();
+    }
+
+    /// FOLLOW ME, while the map places the player.
+    pub(super) fn toggle_follow(&mut self, cx: &mut Context<Self>) {
+        let board = self.board.read(cx);
+        if board.player.is_some() && matches!(&board.map, Load::Ready(map) if map.frame.is_some()) {
+            self.follow ^= true;
+            self.center_on_player();
+            cx.notify();
+        }
+    }
+
+    /// Opens `menu`, or closes it when it shows already.
+    fn toggle_menu(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_menu(if self.menu == menu { Menu::Closed } else { menu }, window, cx);
+    }
+
+    /// One menu at a time, the right click one too. A menu going with the focus in the corner gives the focus to the
+    /// map, where Escape and the map's keys still reach.
+    pub(super) fn set_menu(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu != menu && self.menu != Menu::Closed && self.corner_focus.contains_focused(window, cx) {
+            self.focus.focus(window, cx);
+        }
+        if menu != Menu::Closed {
+            self.shown.target = None;
+        }
+        self.menu = menu;
+        cx.notify();
+    }
+
     /// The pin the cursor rests on, beside it: its picture across the top, then what it is.
     pub(super) fn chip(&mut self, map: &Map, board: &Board, window: &Window, cx: &App) -> Option<AnyElement> {
         let (index, camera) = (self.shown.chip.filter(|pin| board.selected != Some(*pin))?, self.camera?);

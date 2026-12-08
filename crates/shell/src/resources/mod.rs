@@ -22,7 +22,7 @@ use client::{
     storage::{Paths, Stored},
 };
 
-pub use view::{ResourcesView, entry, sized};
+pub use view::ResourcesView;
 
 const SWEEP_EVERY: Duration = Duration::from_secs(600);
 
@@ -38,26 +38,32 @@ struct MapData {
     bytes: u64,
 }
 
-/// Sizes as last read.
-struct Usage {
+/// The sizes a sweep or a clear changes: the caches (the app's media, then the sources' stores), hotkeys, logs.
+struct Light {
     caches: Vec<Store>,
+    hotkeys: u64,
+    logs: u64,
+}
+
+/// The maps' sizes, as the last scan read them.
+struct Scan {
     progress: u64,
     maps: Vec<MapData>,
     // Pictures and clips no pin, icon or pack points at.
     unused: u64,
-    hotkeys: u64,
-    logs: u64,
 }
 
 pub struct Resources {
     registry: Arc<Registry>,
     paths: Paths,
     maps: Entity<Maps>,
-    usage: Option<Usage>,
-    // A measurement was asked for, so a source change while it is in flight is not lost.
+    light: Option<Light>,
+    scan: Option<Scan>,
+    // Sizes were asked for: until then a refresh reads nothing.
     measuring: bool,
     kept: Stored<limit::Kept>,
     _measure: Task<()>,
+    _refresh: Task<()>,
     _sweep: Task<()>,
 }
 
@@ -66,37 +72,31 @@ impl EventEmitter<ResourcesEvent> for Resources {}
 impl Resources {
     pub fn new(registry: Arc<Registry>, paths: &Paths, sources: &Entity<Sources>, maps: Entity<Maps>, cx: &mut Context<Self>) -> Self {
         // A source's stores come and go with it: read again while they show.
-        cx.subscribe(sources, |resources, _, _: &SourcesChanged, cx| {
-            if resources.measuring {
-                resources.measure(cx);
-            }
-        })
-        .detach();
+        cx.subscribe(sources, |resources, _, _: &SourcesChanged, cx| resources.refresh(cx)).detach();
         let kept = Stored::load(paths.resources());
         let mut resources = Self {
             registry,
             paths: paths.clone(),
             maps,
-            usage: None,
+            light: None,
+            scan: None,
             measuring: false,
             kept,
             _measure: Task::ready(()),
+            _refresh: Task::ready(()),
             _sweep: Task::ready(()),
         };
         resources.keep_limit(cx);
         resources
     }
 
+    /// Every size, the maps' scan too (it reads every map's files): on a look, a delete, a clean up.
     pub fn measure(&mut self, cx: &mut Context<Self>) {
         self.measuring = true;
-        let (stores, paths) = (self.registry.stores(), self.paths.clone());
+        self.refresh(cx);
+        let paths = self.paths.clone();
         self._measure = cx.spawn(async move |view, cx| {
-            let own = unblock(move || {
-                let media = Media::ALL.map(|media| {
-                    let (_, name, hint) = describe(media);
-                    let (name, hint) = (app_text(name), app_text(hint));
-                    Store { id: store_ref(media), name, hint, bytes: disk::size(&media.dir(&paths)), clear: Clear::Now }
-                });
+            let scan = unblock(move || {
                 let progress = [paths.map_state(), paths.map_data(), paths.map_media()].iter().map(|dir| disk::size(dir)).sum();
                 let mut maps: Vec<MapData> = state::known(&paths)
                     .inspect_err(|e| log::warn!("the maps' folders not read: {e}"))
@@ -113,20 +113,36 @@ impl Resources {
                 let unused = unused::unused(&paths)
                     .inspect_err(|e| log::warn!("unused pictures and clips not counted: {e:#}"))
                     .map_or(0, |files| files.iter().map(|(_, bytes)| bytes).sum());
-                let usage = Usage {
-                    caches: Vec::new(),
-                    progress,
-                    maps,
-                    unused,
-                    hotkeys: disk::size(&paths.hotkeys()),
-                    logs: journal::dir().map_or(0, disk::size),
-                };
-                (media, usage)
+                Scan { progress, maps, unused }
             });
-            let ((media, mut usage), provided) = (own.await, stores.await);
-            usage.caches = media.into_iter().chain(provided).collect();
+            let scan = scan.await;
             view.update(cx, |view, cx| {
-                view.usage = Some(usage);
+                view.scan = Some(scan);
+                cx.notify();
+            })
+            .ok();
+        });
+    }
+
+    /// The sizes but the maps': after a sweep, a source change, a clear. A newer read drops the one in flight.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if !self.measuring {
+            return;
+        }
+        let (stores, paths) = (self.registry.stores(), self.paths.clone());
+        self._refresh = cx.spawn(async move |view, cx| {
+            let (media, hotkeys, logs) = unblock(move || {
+                let media = Media::ALL.map(|media| {
+                    let (_, name, hint) = describe(media);
+                    let (name, hint) = (app_text(name), app_text(hint));
+                    Store { id: store_ref(media), name, hint, bytes: disk::size(&media.dir(&paths)), clear: Clear::Now }
+                });
+                (media, disk::size(&paths.hotkeys()), journal::dir().map_or(0, disk::size))
+            })
+            .await;
+            let light = Light { caches: media.into_iter().chain(stores.await).collect(), hotkeys, logs };
+            view.update(cx, |view, cx| {
+                view.light = Some(light);
                 cx.notify();
             })
             .ok();
@@ -172,7 +188,7 @@ impl Resources {
             if let Err(e) = unblock(journal::clear).await {
                 log::warn!("the log files were not cleared: {e}");
             }
-            view.update(cx, |view, cx| view.measure(cx)).ok();
+            view.update(cx, |view, cx| view.refresh(cx)).ok();
         })
         .detach();
     }
@@ -200,7 +216,7 @@ impl Resources {
                 if !provided.is_empty() {
                     cx.emit(ResourcesEvent::Cleared(provided));
                 }
-                view.measure(cx);
+                view.refresh(cx);
             })
             .ok();
         })
@@ -213,7 +229,7 @@ impl Resources {
         cx.notify();
     }
 
-    /// Holds the media under the limit: now, then every few minutes, and measures again after.
+    /// Holds the media under the limit: now, then every few minutes, and reads the sizes again after.
     fn keep_limit(&mut self, cx: &mut Context<Self>) {
         let Some(limit) = self.kept.limit else {
             self._sweep = Task::ready(());
@@ -224,7 +240,7 @@ impl Resources {
             loop {
                 let dirs = dirs.clone();
                 unblock(move || limit::sweep(&dirs, limit)).await;
-                if view.update(cx, |view, cx| view.usage.is_some().then(|| view.measure(cx))).is_err() {
+                if view.update(cx, |view, cx| view.refresh(cx)).is_err() {
                     return;
                 }
                 cx.background_executor().timer(SWEEP_EVERY).await;

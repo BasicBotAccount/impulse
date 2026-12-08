@@ -6,13 +6,13 @@ use std::rc::Rc;
 use client::map::{
     media,
     nearby::{Settings, nearest, within},
-    state::{Saved, UserPin},
+    state::Saved,
 };
 use gpui_kit::{Context, Entity, EntityId, Hsla, SharedString, Task, rgb};
 use model::{Map, Point, Ref};
 
 use super::{
-    board::{Board, BoardEvent, Marks, Pinned, Spot, plane},
+    board::{Board, BoardEvent, Marks, Pinned, Place, Spot, plane},
     plain,
 };
 use crate::Load;
@@ -42,14 +42,9 @@ pub struct Toast {
     at: Point,
 }
 
-enum Near<'a> {
-    Map(usize),
-    Mine(&'a UserPin),
-}
-
 /// A pin told: not told again while the player stays around it.
 struct Told {
-    pin: Pinned,
+    spot: Spot,
     at: Point,
 }
 
@@ -93,31 +88,25 @@ impl Nearby {
     fn refiltered(&mut self, cx: &mut Context<Self>) {
         let reach = self.settings.reach();
         let board = self.board.read(cx);
-        let saved = board.saved.clone();
-        self.told.retain(|told| !found(&saved, &told.pin));
-        let now = match (&board.map, board.id(), &self.toast) {
-            (Load::Ready(map), Some(id), Some(toast)) if toast.spot.map == *id => {
-                let marks = board.marks(map);
-                let near = match &toast.spot.pin {
-                    Pinned::Map(pin) => map.pins.iter().position(|kept| kept.id == **pin).map(Near::Map),
-                    Pinned::Mine(pin) => saved.pin(pin).map(Near::Mine),
-                };
-                let here = map.frame.as_ref().zip(board.player).map(|(frame, player)| frame.to_map(player));
-                let near = near.filter(|near| open(board, &marks, map, near)).map(|near| toast_of(board, map, id, near));
-                Some(near.filter(|toast| here.is_none_or(|here| within(toast.at, here, reach))))
-            }
-            _ => None,
-        };
-        match now {
-            Some(Some(toast)) => {
-                if let Some(told) = self.told.iter_mut().find(|told| told.pin.id() == toast.spot.pin.id()) {
-                    told.at = toast.at;
+        let shown = board.id();
+        self.told.retain(|told| Some(&told.spot.map) != shown || !found(&board.saved, &told.spot.pin));
+        if let (Load::Ready(map), Some(id), Some(toast)) = (&board.map, shown, &self.toast)
+            && toast.spot.map == *id
+        {
+            let marks = board.marks(map);
+            let here = map.frame.as_ref().zip(board.player).map(|(frame, player)| frame.to_map(player));
+            let place = toast.spot.pin.place(map).filter(|place| open(board, &marks, map, place));
+            let near = place.and_then(|place| toast_of(board, map, id, place));
+            match near.filter(|toast| here.is_none_or(|here| within(toast.at, here, reach))) {
+                Some(toast) => {
+                    if let Some(told) = self.told.iter_mut().find(|told| told.spot == toast.spot) {
+                        told.at = toast.at;
+                    }
+                    self.toast = Some(toast);
+                    cx.notify();
                 }
-                self.toast = Some(toast);
-                cx.notify();
+                None => self.dismiss(cx),
             }
-            Some(None) => self.dismiss(cx),
-            None => {}
         }
         self.look(cx);
     }
@@ -199,20 +188,14 @@ impl Nearby {
                 return;
             }
             let (told, marks) = (&self.told, board.marks(map));
-            let fresh = |pin: &str| !told.iter().any(|told| told.pin.id() == pin);
-            let pins = map.pins.iter().enumerate().map(|(index, pin)| (pin.at, Near::Map(index)));
-            let mine = saved.pins().map(|pin| (plane(pin.at), Near::Mine(pin)));
-            let near = nearest(here, reach, pins.chain(mine), |near| {
-                let pin = match near {
-                    Near::Map(index) => &map.pins[*index].id,
-                    Near::Mine(pin) => &*pin.id,
-                };
-                fresh(pin) && open(board, &marks, map, near)
-            });
-            near.map(|near| toast_of(board, map, id, near))
+            let fresh = |place: &Place| !told.iter().any(|told| told.spot.map == *id && told.spot.pin.is(map, place));
+            let pins = map.pins.iter().enumerate().map(|(index, pin)| (pin.at, Place::Map(index)));
+            let mine = saved.pins().map(|pin| (plane(pin.at), Place::Mine(pin.id.clone())));
+            let near = nearest(here, reach, pins.chain(mine), |place| fresh(place) && open(board, &marks, map, place));
+            near.and_then(|place| toast_of(board, map, id, place))
         };
         let Some(toast) = next else { return self.dismiss(cx) };
-        self.told.push(Told { pin: toast.spot.pin.clone(), at: toast.at });
+        self.told.push(Told { spot: toast.spot.clone(), at: toast.at });
         (self.toast, self.popup) = (Some(toast), true);
         self.arm(cx);
         cx.notify();
@@ -235,20 +218,21 @@ impl Nearby {
     }
 }
 
-/// `near` shows on `map` and is not found.
-fn open(board: &Board, marks: &Marks, map: &Map, near: &Near) -> bool {
-    match near {
-        Near::Map(index) => !board.saved.found(&map.pins[*index].id) && board.shows(map, *index),
-        Near::Mine(pin) => !board.saved.found_mine(pin) && marks.shows(pin),
+/// `place` shows on `map` and is not found.
+fn open(board: &Board, marks: &Marks, map: &Map, place: &Place) -> bool {
+    match place {
+        Place::Map(index) => !board.saved.found(&map.pins[*index].id) && board.shows(map, *index),
+        Place::Mine(id) => board.saved.pin(id).is_some_and(|pin| !board.saved.found_mine(pin) && marks.shows(pin)),
     }
 }
 
-/// What the toast says of `near`, as the board has it now.
-fn toast_of(board: &Board, map: &Map, id: &Ref, near: Near) -> Toast {
+/// What the toast says of `place`, as the board has it now; none for the user's pin gone.
+fn toast_of(board: &Board, map: &Map, id: &Ref, place: Place) -> Option<Toast> {
     let layers = &board.layers;
     let about = |text: &str| Some(plain(text)).filter(|text| !text.trim().is_empty()).map(SharedString::from);
-    match near {
-        Near::Map(index) => {
+    let spot = Spot { map: id.clone(), pin: place.pinned(map) };
+    Some(match place {
+        Place::Map(index) => {
             let pin = &map.pins[index];
             let face = Face {
                 name: pin.name.clone().into(),
@@ -257,9 +241,10 @@ fn toast_of(board: &Board, map: &Map, id: &Ref, near: Near) -> Toast {
                 picture: pin.image.as_ref().map(|image| Picture::Url(image.preview.clone().into())),
                 description: about(&pin.description),
             };
-            Toast { face, spot: Spot { map: id.clone(), pin: Pinned::Map(pin.id.as_str().into()) }, at: pin.at }
+            Toast { face, spot, at: pin.at }
         }
-        Near::Mine(pin) => {
+        Place::Mine(id) => {
+            let pin = board.saved.pin(&id)?;
             let face = Face {
                 name: pin.name.clone().into(),
                 group: layers.group_of(pin).map(|at| layers.group(at).name.clone().into()),
@@ -267,10 +252,9 @@ fn toast_of(board: &Board, map: &Map, id: &Ref, near: Near) -> Toast {
                 picture: pin.media.iter().find(|name| !media::is_clip(name)).map(|name| Picture::Kept(name.as_str().into())),
                 description: about(&pin.description),
             };
-            let at = plane(pin.at);
-            Toast { face, spot: Spot { map: id.clone(), pin: Pinned::Mine(pin.id.clone()) }, at }
+            Toast { face, spot, at: plane(pin.at) }
         }
-    }
+    })
 }
 
 fn found(saved: &Saved, pin: &Pinned) -> bool {

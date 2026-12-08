@@ -2,8 +2,8 @@
 
 use std::rc::Rc;
 
-use anyhow::{Result, anyhow, bail};
-use client::map::state::{Merged, Replica, Saved};
+use anyhow::{Result, bail};
+use client::map::state::{Merged, Saved};
 use gpui_kit::Context;
 use model::Ref;
 
@@ -20,13 +20,9 @@ impl Board {
     /// holds. Not Ok before it is on disk, so the round does not count the documents taken.
     pub fn merge(&mut self, documents: &[Vec<u8>], cx: &mut Context<Self>) -> Result<Merged> {
         let Some(id) = self.id.clone() else { bail!("no map is held") };
-        let replicas = documents.iter().map(|bytes| Replica::parse(bytes).map_err(|e| anyhow!("{e}"))).collect::<Result<Vec<_>>>()?;
         let shown = self.mark.as_ref().and_then(|mark| self.saved.pin(mark)).map(|pin| pin.updated);
-        // Not `saved_mut`: what a merge changes is no edit of the user's, and needs no round of its own.
-        let changed = !replicas.is_empty() && {
-            let saved = Rc::make_mut(&mut self.saved);
-            replicas.iter().fold(false, |changed, replica| saved.merge(replica) | changed)
-        };
+        // Written by `commit` below, not `save`: what a merge changes is no edit of the user's, and needs no round of its own.
+        let changed = !documents.is_empty() && self.saved_mut().merge_documents(documents)?;
         if changed {
             self.recount();
             self.want_icons(cx);
@@ -36,9 +32,9 @@ impl Board {
         }
         // What an earlier save could not write is written now, or the round does not count the documents taken.
         if changed || self.saved.unsaved() {
-            Rc::make_mut(&mut self.saved).commit()?;
+            self.saved_mut().commit()?;
         }
-        Ok(Merged::from(&self.saved.replica(&id)))
+        Ok(self.saved.merged(&id))
     }
 
     /// The minimap's board reads the state again from disk, after a merge there (it never writes).

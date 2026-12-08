@@ -15,7 +15,11 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use url::Url;
 
-use crate::{Drive, Service, client::bearer, http, oauth, session::Saved};
+use crate::{
+    Drive, Service,
+    client::{Saved, bearer},
+    http, oauth,
+};
 use fake::{Request, Response, serve};
 
 #[path = "fake.rs"]
@@ -247,6 +251,12 @@ fn a_user_who_declines_ends_the_wait() {
     assert!(rig.drive.account().is_none());
 }
 
+fn read(drive: &Drive, handle: &str) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    block_on(drive.open(handle)).unwrap().read_to_end(&mut bytes).unwrap();
+    bytes
+}
+
 #[test]
 fn objects_list_across_pages_and_are_read_replaced_and_deleted() {
     let rig = Rig::new("files", true);
@@ -256,25 +266,24 @@ fn objects_list_across_pages_and_are_read_replaced_and_deleted() {
     assert_eq!((rig.calls("POST /upload/drive/v3/files"), a.name.as_str()), (3, "a.json"), "one request each");
     assert_eq!(block_on(rig.drive.list()).unwrap().len(), 3);
     assert_eq!(rig.calls("GET /drive/v3/files"), 2, "two pages");
-    assert_eq!(block_on(rig.drive.get(&b.handle)).unwrap(), b"two");
+    assert_eq!(read(&rig.drive, &b.handle), b"two");
 
     let replaced = put("other.json", b"two!!", Some(&b.handle));
     assert_eq!((replaced.handle.as_str(), replaced.name.as_str(), replaced.size), (b.handle.as_str(), "b.json", 5), "the name stays");
     assert_eq!(rig.calls(&format!("PATCH /upload/drive/v3/files/{}", b.handle)), 1);
     assert_ne!(replaced.checksum, b.checksum);
-    assert_eq!(block_on(rig.drive.get(&b.handle)).unwrap(), b"two!!");
+    assert_eq!(read(&rig.drive, &b.handle), b"two!!");
     // Past Google's bound for one request: through a session over the same object.
     let large = vec![b'x'; (5 << 20) + 1];
     assert_eq!(put("b.json", &large, Some(&b.handle)).handle, b.handle);
     assert_eq!(rig.calls(&format!("PATCH /upload/drive/v3/files/{}", b.handle)), 2);
     assert_eq!(rig.calls(&format!("PUT /session/{}", rig.store.lock().unwrap().made)), 1);
-    assert_eq!(block_on(rig.drive.get(&b.handle)).unwrap(), large);
+    assert_eq!(read(&rig.drive, &b.handle), large);
 
     block_on(rig.drive.delete(&a.handle)).unwrap();
     block_on(rig.drive.delete(&a.handle)).unwrap();
     assert_eq!(block_on(rig.drive.list()).unwrap().len(), 2);
     assert_eq!(put("gone.json", b"x", Some("missing")).name, "gone.json", "an object that is gone is made again");
-    assert_eq!(block_on(rig.drive.get("missing")).unwrap_err().kind, FailureKind::NotFound);
     assert_eq!(block_on(rig.drive.quota()).unwrap(), Some(15 << 30));
 }
 
@@ -287,9 +296,7 @@ fn a_file_goes_up_in_one_request_and_comes_down_as_a_stream() {
     let sent = block_on(rig.drive.upload("f-clip.mp4", file.clone())).unwrap();
     assert_eq!((sent.name.as_str(), sent.size), ("f-clip.mp4", 10));
     assert_eq!(rig.store.lock().unwrap().calls, ["POST /token", "POST /upload/drive/v3/files"]);
-    let mut read = Vec::new();
-    block_on(rig.drive.open(&sent.handle)).unwrap().read_to_end(&mut read).unwrap();
-    assert_eq!(read, b"clip bytes");
+    assert_eq!(read(&rig.drive, &sent.handle), b"clip bytes");
 
     assert_eq!(block_on(rig.drive.open("missing")).err().unwrap().kind, FailureKind::NotFound);
     let gone = block_on(rig.drive.upload("f-gone.mp4", file.with_file_name("gone.mp4"))).unwrap_err();

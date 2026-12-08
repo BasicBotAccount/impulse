@@ -29,46 +29,32 @@ pub(super) fn player_menu(cx: &Context<Stage>) -> Div {
         .child(rule(cx))
         .child(menu_title(key::MAP_PLAYER, cx))
         .child(palette)
-        .child(pick(
-            "map-player-size",
-            key::MAP_PLAYER_SIZE,
-            SIZES,
-            at(&Size::ALL, marker.size),
-            |marker, at| marker.size = Size::ALL[at],
-            cx,
-        ))
-        .child(pick(
-            "map-player-shape",
-            key::MAP_PLAYER_SHAPE,
-            SHAPES,
-            at(&Shape::ALL, marker.shape),
-            |marker, at| marker.shape = Shape::ALL[at],
-            cx,
-        ))
-        .child(pick(
-            "map-player-cone",
-            key::MAP_PLAYER_CONE,
-            CONES,
-            at(&Cone::ALL, marker.cone),
-            |marker, at| marker.cone = Cone::ALL[at],
-            cx,
-        ))
+        .child(pick("map-player-size", key::MAP_PLAYER_SIZE, &SIZES, marker.size, |marker, size| marker.size = size, cx))
+        .child(pick("map-player-shape", key::MAP_PLAYER_SHAPE, &SHAPES, marker.shape, |marker, shape| marker.shape = shape, cx))
+        .child(pick("map-player-cone", key::MAP_PLAYER_CONE, &CONES, marker.cone, |marker, cone| marker.cone = cone, cx))
 }
 
-const SIZES: [Key; 3] = [key::MAP_PLAYER_SMALL, key::MAP_PLAYER_MEDIUM, key::MAP_PLAYER_LARGE];
-const SHAPES: [Key; 3] = [key::MAP_PLAYER_CROSSHAIR, key::MAP_PLAYER_ARROW, key::MAP_PLAYER_DOT];
-const CONES: [Key; 3] = [key::MAP_PLAYER_CONE_OFF, key::MAP_PLAYER_CONE_SHORT, key::MAP_PLAYER_CONE_LONG];
-
-fn at<T: PartialEq>(all: &[T], current: T) -> usize {
-    all.iter().position(|one| *one == current).unwrap_or_default()
-}
+const SIZES: [(Size, Key); 3] =
+    [(Size::Small, key::MAP_PLAYER_SMALL), (Size::Medium, key::MAP_PLAYER_MEDIUM), (Size::Large, key::MAP_PLAYER_LARGE)];
+const SHAPES: [(Shape, Key); 3] =
+    [(Shape::Crosshair, key::MAP_PLAYER_CROSSHAIR), (Shape::Arrow, key::MAP_PLAYER_ARROW), (Shape::Dot, key::MAP_PLAYER_DOT)];
+const CONES: [(Cone, Key); 3] =
+    [(Cone::Off, key::MAP_PLAYER_CONE_OFF), (Cone::Short, key::MAP_PLAYER_CONE_SHORT), (Cone::Long, key::MAP_PLAYER_CONE_LONG)];
 
 /// A setting's name over its options.
-fn pick(id: &'static str, name: Key, options: [Key; 3], current: usize, set: fn(&mut Marker, usize), cx: &App) -> Div {
+fn pick<T: Copy + PartialEq + 'static>(
+    id: &'static str,
+    name: Key,
+    options: &'static [(T, Key); 3],
+    current: T,
+    set: fn(&mut Marker, T),
+    cx: &App,
+) -> Div {
     let tk = tokens(cx);
     let name = t(cx, name);
-    let options = options.map(|option| t(cx, option));
+    let at = options.iter().position(|(value, _)| *value == current).unwrap_or_default();
+    let labels = options.map(|(_, option)| t(cx, option));
     let choice =
-        segmented(id, name.clone(), options, current, move |at, _: &mut Window, cx| PlayerMarker::edit(|marker| set(marker, at), cx));
+        segmented(id, name.clone(), labels, at, move |at, _: &mut Window, cx| PlayerMarker::edit(|marker| set(marker, options[at].0), cx));
     v_flex().gap(tk.u(1.)).px(tk.u(2.5)).pb(tk.u(1.5)).child(text(Text::Label, name, cx).text_color(tk.color.text_2)).child(choice)
 }

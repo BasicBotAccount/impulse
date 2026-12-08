@@ -4,7 +4,8 @@
 use futures::future;
 use gpui_kit::{Context, Window};
 
-use super::{Hud, layout::MAP_DOCK};
+use super::Hud;
+use crate::overlay::layout::MAP_DOCK;
 use crate::overlay::shot;
 
 impl Hud {

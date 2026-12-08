@@ -76,37 +76,39 @@ struct Saved {
     track_next: Option<Vec<u8>>,
 }
 
+/// Each slot's field in `Saved`, read and written.
+macro_rules! extras {
+    ($($slot:ident: $field:ident),* $(,)?) => {
+        impl Saved {
+            fn extra(&self, slot: Slot) -> &Option<Vec<u8>> {
+                match slot {
+                    $(Slot::$slot => &self.$field,)*
+                }
+            }
+
+            fn extra_mut(&mut self, slot: Slot) -> &mut Option<Vec<u8>> {
+                match slot {
+                    $(Slot::$slot => &mut self.$field,)*
+                }
+            }
+        }
+    };
+}
+
+extras! {
+    Minimap: minimap,
+    ZoomIn: zoom_in,
+    ZoomOut: zoom_out,
+    PinHere: pin_here,
+    PinShot: pin_shot,
+    MarkNearby: mark_nearby,
+    ShowNearby: show_nearby,
+    TeleportNearby: teleport_nearby,
+    TeleportBack: teleport_back,
+    TrackNext: track_next,
+}
+
 impl Saved {
-    fn extra(&self, slot: Slot) -> &Option<Vec<u8>> {
-        match slot {
-            Slot::Minimap => &self.minimap,
-            Slot::ZoomIn => &self.zoom_in,
-            Slot::ZoomOut => &self.zoom_out,
-            Slot::PinHere => &self.pin_here,
-            Slot::PinShot => &self.pin_shot,
-            Slot::MarkNearby => &self.mark_nearby,
-            Slot::ShowNearby => &self.show_nearby,
-            Slot::TeleportNearby => &self.teleport_nearby,
-            Slot::TeleportBack => &self.teleport_back,
-            Slot::TrackNext => &self.track_next,
-        }
-    }
-
-    fn extra_mut(&mut self, slot: Slot) -> &mut Option<Vec<u8>> {
-        match slot {
-            Slot::Minimap => &mut self.minimap,
-            Slot::ZoomIn => &mut self.zoom_in,
-            Slot::ZoomOut => &mut self.zoom_out,
-            Slot::PinHere => &mut self.pin_here,
-            Slot::PinShot => &mut self.pin_shot,
-            Slot::MarkNearby => &mut self.mark_nearby,
-            Slot::ShowNearby => &mut self.show_nearby,
-            Slot::TeleportNearby => &mut self.teleport_nearby,
-            Slot::TeleportBack => &mut self.teleport_back,
-            Slot::TrackNext => &mut self.track_next,
-        }
-    }
-
     fn overlay_key(&self) -> Key {
         self.hotkey.as_ref().and_then(|vks| Key::from_vks(vks.iter().copied())).unwrap_or(DEFAULT)
     }

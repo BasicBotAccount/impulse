@@ -10,15 +10,15 @@ use gpui_kit::{
     component::{h_flex, v_flex},
     div, img,
     prelude::*,
-    px, relative,
+    relative,
 };
 use i18n::Key;
 use tweak_ui::{
-    Role, Text, tokens,
-    widgets::{Press, Size, Variant, clipped, icon, keycap, panel, pressable, rule, text},
+    Text, tokens,
+    widgets::{Shade, clipped, icon, panel, rule, text},
 };
 
-use super::{Layer, Slot, caps::key_text};
+use super::{Layer, Slot, caps::key_hint};
 use crate::{
     map::{Face, KeptPictures, Maps, Picture, faint, fill, picture},
     ui::{assets::Icon, key, text::t},
@@ -96,53 +96,8 @@ impl NearbyToast {
         }
     }
 
-    fn hint(&self, slot: Slot, label: Key, live: bool, cx: &Context<Self>) -> Option<AnyElement> {
-        hint(&self.layer, slot, slot_id(slot), label, (self.docked, live), cx)
-    }
-}
-
-/// `slot`'s key beside what it does, plain. Over the game only a bound key says anything; in a dock the hint is a click,
-/// a sample's (not `live`) excepted.
-pub(super) fn hint(
-    layer: &Entity<Layer>,
-    slot: Slot,
-    id: &'static str,
-    label: Key,
-    (docked, live): (bool, bool),
-    cx: &App,
-) -> Option<AnyElement> {
-    let keys = layer.read(cx).key(slot).map(|keys| key_text(Some(keys)));
-    if keys.is_none() && !docked {
-        return None;
-    }
-    let label = t(cx, label);
-    // What it does at the start, its key at the end.
-    let row = h_flex()
-        .w_full()
-        .min_w_0()
-        .items_center()
-        .justify_between()
-        .gap(tokens(cx).u(2.))
-        .child(clipped((ElementId::from(id), "label"), Text::Label, label.clone()).min_w_0())
-        .children(keys.map(|keys| keycap((ElementId::from(id), "key"), keys, cx)));
-    if !(docked && live) {
-        return Some(row.text_color(tokens(cx).color.text_2).into_any_element());
-    }
-    let layer = layer.clone();
-    // A link has no face, so the hint stays in line with the text. Occluding, its press never also drags the dock.
-    let click = pressable(id, label, Variant::Link, Role::Neutral, Size::Sm, cx)
-        .occlude()
-        .w_full()
-        .child(row)
-        .on_press(move |_, _, cx| layer.read(cx).press(slot));
-    Some(click.into_any_element())
-}
-
-fn slot_id(slot: Slot) -> &'static str {
-    match slot {
-        Slot::MarkNearby => "nearby-found",
-        Slot::TeleportNearby => "nearby-teleport",
-        _ => "nearby-show",
+    fn key_hint(&self, slot: Slot, id: &'static str, label: Key, live: bool, cx: &Context<Self>) -> Option<AnyElement> {
+        key_hint(&self.layer, slot, id, label, (self.docked, live), cx)
     }
 }
 
@@ -176,10 +131,10 @@ impl Render for NearbyToast {
         let marks = !live || self.maps.read(cx).marks_nearby(cx);
         let hints: Vec<_> = match settings.hotkey {
             true => [
-                marks.then(|| self.hint(Slot::MarkNearby, key::MAP_MARK_FOUND, live, cx)).flatten(),
-                self.hint(Slot::ShowNearby, key::MAP_SHOW_ON_MAP, live, cx),
+                marks.then(|| self.key_hint(Slot::MarkNearby, "nearby-found", key::MAP_MARK_FOUND, live, cx)).flatten(),
+                self.key_hint(Slot::ShowNearby, "nearby-show", key::MAP_SHOW_ON_MAP, live, cx),
                 (!live || self.maps.read(cx).teleports_nearby(cx))
-                    .then(|| self.hint(Slot::TeleportNearby, key::MAP_TELEPORT, live, cx))
+                    .then(|| self.key_hint(Slot::TeleportNearby, "nearby-teleport", key::MAP_TELEPORT, live, cx))
                     .flatten(),
             ]
             .into_iter()
@@ -193,7 +148,7 @@ impl Render for NearbyToast {
             .max_w(relative(0.5))
             .items_center()
             .gap(tk.u(1.5))
-            .child(div().size(px(7.)).flex_none().bg(face.color))
+            .child(Shade::Solid(face.color).square(7.))
             .children(face.group.map(|group| clipped("nearby-group", Text::Meta, group).min_w_0().text_color(tk.color.text_3)));
         let head = h_flex()
             .min_w_0()

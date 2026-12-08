@@ -8,9 +8,10 @@ use gpui_kit::{
 use model::{Map, Point};
 
 use super::{
-    Drag, Grip, Menu, Moving, Stage,
+    Stage,
     camera::{Camera, Pixel},
     marks::drawn_at,
+    overlays::Menu,
     pins,
 };
 use crate::{
@@ -35,6 +36,28 @@ const DRAG_TURN: f64 = PI;
 // A turn left this close to north settles on it.
 const NORTH_SNAP: f64 = 7. * PI / 180.;
 const CHIP_DELAY: Duration = Duration::from_millis(500);
+
+pub(super) struct Drag {
+    pub button: MouseButton,
+    pub last: gpui_kit::Point<Pixels>,
+    pub moved: bool,
+    pub grip: Grip,
+}
+
+/// What a press drags: the map, its turn (Ctrl or the middle button) or one of the user's pins (Alt on it).
+pub(super) enum Grip {
+    Pan,
+    Turn,
+    Pin(Moving),
+}
+
+/// A pin of the user's on its way: its tip keeps its offset from the cursor on the view, under a moving camera too.
+pub(super) struct Moving {
+    pub id: Rc<str>,
+    // On the window: the stage may move under it.
+    pub cursor: gpui_kit::Point<Pixels>,
+    pub grab: Pixel,
+}
 
 impl Stage {
     pub(super) fn key_zoom(&mut self, factor: f64, cx: &mut Context<Self>) {

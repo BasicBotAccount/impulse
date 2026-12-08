@@ -21,12 +21,14 @@ use crate::{
     trainer::{TrainerEvent, Trainers},
 };
 
-/// The HUD's layer, the whole game's frame with the input, and the minimap window's.
+/// The HUD's layer, the whole game's frame with the input, then Glance's panes'.
 pub(super) const HUD_LAYER: u32 = 0;
 pub(super) const GLANCE_LAYER: u32 = 1;
 pub(super) const NEARBY_LAYER: u32 = 2;
 pub(super) const TOASTS_LAYER: u32 = 3;
 pub(super) const TRACKING_LAYER: u32 = 4;
+/// Every layer: a shot hides them all.
+const LAYERS: [u32; 5] = [HUD_LAYER, GLANCE_LAYER, NEARBY_LAYER, TOASTS_LAYER, TRACKING_LAYER];
 // Past it the overlay enters anyway: a small windowed game.
 const MAIN_WINDOW_WITHIN: Duration = Duration::from_secs(60);
 const MAIN_WINDOW_POLL: Duration = Duration::from_millis(500);
@@ -257,7 +259,7 @@ impl InGame {
         let (layers, veil) = (self.layers.as_ref()?, self.veil.as_ref()?);
         veil.shots.set(veil.shots.get() + 1);
         // Every layer: one whose mirror is being replaced still shows its old frame.
-        for layer in [HUD_LAYER, GLANCE_LAYER, NEARBY_LAYER, TOASTS_LAYER, TRACKING_LAYER] {
+        for layer in LAYERS {
             layers.hide(layer);
         }
         Some(Veiled(veil.clone()))
