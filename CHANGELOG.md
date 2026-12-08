@@ -3,6 +3,12 @@
 This file is the source of truth for release notes: the release workflow publishes the newest section and the app shows it.
 The newest entry must match the version in `Cargo.toml`. A `-pre` build reads the section of its version. What is not released yet waits in `Unreleased` on top.
 
+## [0.10.1] - 2026-12-08
+
+### Fixes
+
+- CONNECT GOOGLE DRIVE and sync work again: in 0.10.0 Google refused every sign-in.
+
 ## [0.10.0] - 2026-12-08
 
 ### Google Drive sync
