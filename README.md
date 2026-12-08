@@ -28,7 +28,7 @@
 
 ## Usage
 
-1. On Windows 10 or 11 (x64), download `Impulse.exe` from the [latest release](https://github.com/tweak-for-me/impulse/releases/latest), run it and follow the steps in the app. They set up Wand (WeMod), the trainer source in the current release, and your sign-in. Impulse ships no Wand binaries.
+1. On Windows 10 or 11 (x64), download `Impulse.zip` from the [latest release](https://github.com/tweak-for-me/impulse/releases/latest), take `Impulse.exe` out of it, run it and follow the steps in the app. They set up Wand (WeMod), the trainer source in the current release, and your sign-in. Impulse ships no Wand binaries.
 2. Pick a game from your library, or add its executable with **+ Add**. Click **Launch + Attach** to start the game and trainer or attach to a game that's already running.
 
 > [!TIP]
@@ -38,7 +38,7 @@
 
 ### Linux (Proton, experimental)
 
-Tested with Proton Experimental and UMU-Proton 11 on KDE Wayland. Impulse runs in the game's own Proton prefix and starts the game itself. You need Steam from your distribution (not the Flatpak) and `curl`.
+Tested with Proton Experimental and UMU-Proton 11 on KDE Wayland. Impulse runs in the game's own Proton prefix and starts the game itself. You need Steam from your distribution (not the Flatpak), `curl`, and `unzip` or `python3`.
 
 1. Install it with one command:
 

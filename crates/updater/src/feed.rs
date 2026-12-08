@@ -5,7 +5,7 @@ use anyhow::{Result, bail, ensure};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 
-/// The asset every release carries: the portable executable. Builds up to 0.8.1 look only for it.
+/// The portable executable, the asset of releases up to 0.9.0. Builds up to 0.8.1 look only for it.
 const ASSET: &str = "Impulse.exe";
 /// The executable zipped, a shorter download: preferred when its digest is good.
 const ASSET_ZIP: &str = "Impulse.zip";

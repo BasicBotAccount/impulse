@@ -50,7 +50,7 @@ Small Windows and I/O crates with no dependency on our other crates but `model` 
 - `guarded` for plugins: https only, every hop passes `allowed(host)`, public addresses only, no proxy, no headers but the user agent; out of scope or past `limit` is an error carrying `Refused`.
 
 ## updater
-- `check` reads a GitHub-shaped release list; a draft, a non-semver tag or a release without an asset with a SHA-256 `digest` and an https address is dropped, so nothing unverified is offered. Releases carry `Impulse.zip` and `Impulse.exe` (builds up to 0.8.1 look for the exe). `newer` never offers a downgrade or the skipped version.
+- `check` reads a GitHub-shaped release list; a draft, a non-semver tag or a release without an asset with a SHA-256 `digest` and an https address is dropped, so nothing unverified is offered. Releases carry `Impulse.zip` alone; builds up to 0.8.1 look only for `Impulse.exe` and reach the zip through 0.9.0, the last release with one, while it is among the feed's 30 newest. `newer` never offers a downgrade or the skipped version.
 - The feed is the publisher: the digest vouches for the transport, not the feed. Another feed is the user's choice (`update_feed`).
 - `download` writes `<exe>.new` after the digest matches; a zip's digest is checked before it is parsed, then its one `Impulse.exe` entry is extracted up to `MAX_BODY`. `swap` renames the running exe to `.old`, then `.new` into place, and puts the old one back on failure. `cleanup` at start; `restart` passes `--restarted <pid>` for `tray::claim`.
 - `sections(CHANGELOG.md)`: `## [x.y.z] - YYYY-MM-DD`; a `-pre` shares its release's section.

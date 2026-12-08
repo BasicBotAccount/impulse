@@ -26,6 +26,17 @@ say() {
 }
 # A temporary file of this run: an unfinished download is never in place.
 fetch() { curl -fL --progress-bar -o "$2.$$.part" "$1" && mv "$2.$$.part" "$2"; }
+# Impulse.exe out of the release's zip, with the first tool there is.
+unpack() {
+    if command -v unzip >/dev/null; then unzip -p "$1" Impulse.exe
+    elif command -v python3 >/dev/null; then
+        python3 -c 'import sys, zipfile; sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read("Impulse.exe"))' "$1"
+    elif command -v bsdtar >/dev/null; then bsdtar -xOf "$1" Impulse.exe
+    else
+        echo "impulse-proton needs unzip or python3 to unpack Impulse: install one with your package manager." >&2
+        return 1
+    fi
+}
 vdf_value() { sed -n "s/^[[:space:]]*\"$1\"[[:space:]]*\"\\(.*\\)\"/\\1/p" "$2" 2>/dev/null || true; }
 
 steam_root() {
@@ -102,14 +113,10 @@ install() {
     chmod +x "$bin/impulse-proton"
     # Impulse updates itself once there.
     if [ ! -f "$impulse" ]; then
-        release="https://github.com/$repo/releases/latest/download"
-        if command -v unzip >/dev/null && fetch "$release/Impulse.zip" "$data/Impulse.zip"; then
-            unzip -p "$data/Impulse.zip" Impulse.exe > "$impulse.$$.part"
-            mv "$impulse.$$.part" "$impulse"
-            rm -f "$data/Impulse.zip"
-        else
-            fetch "$release/Impulse.exe" "$impulse"
-        fi
+        fetch "https://github.com/$repo/releases/latest/download/Impulse.zip" "$data/Impulse.zip"
+        unpack "$data/Impulse.zip" > "$impulse.$$.part" || { rm -f "$impulse.$$.part"; exit 1; }
+        mv "$impulse.$$.part" "$impulse"
+        rm -f "$data/Impulse.zip"
     fi
     # Impulse runs it in each game's prefix on its first start there.
     installer="$data/Local/Impulse/webview2/MicrosoftEdgeWebView2RuntimeInstallerX64.exe"
