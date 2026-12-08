@@ -30,6 +30,7 @@ pub struct Map {
     pub labels: Vec<Label>,
     /// `None`: the map cannot place the player.
     pub frame: Option<Frame>,
+    /// The trainer moves the player to a pin's `position`; to a plane point only with a `frame`.
     pub teleport: bool,
     /// Still being worked on: pins may be missing or move.
     pub unfinished: bool,

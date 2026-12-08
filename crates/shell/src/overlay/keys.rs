@@ -17,10 +17,26 @@ pub(crate) enum Slot {
     ZoomOut,
     PinHere,
     PinShot,
+    MarkNearby,
+    ShowNearby,
+    TeleportNearby,
+    TeleportBack,
+    TrackNext,
 }
 
 impl Slot {
-    pub const ALL: [Slot; 5] = [Slot::Minimap, Slot::ZoomIn, Slot::ZoomOut, Slot::PinHere, Slot::PinShot];
+    pub const ALL: [Slot; 10] = [
+        Slot::Minimap,
+        Slot::ZoomIn,
+        Slot::ZoomOut,
+        Slot::PinHere,
+        Slot::PinShot,
+        Slot::MarkNearby,
+        Slot::ShowNearby,
+        Slot::TeleportNearby,
+        Slot::TeleportBack,
+        Slot::TrackNext,
+    ];
 
     pub fn default_key(self) -> Key {
         match self {
@@ -30,6 +46,11 @@ impl Slot {
             Slot::ZoomOut => Key::new(CTRL_SHIFT, 0xBD),
             Slot::PinHere => Key::new(CTRL_SHIFT, b'P'),
             Slot::PinShot => Key::new(CTRL_SHIFT, b'S'),
+            Slot::MarkNearby => Key::new(CTRL_SHIFT, b'F'),
+            Slot::ShowNearby => Key::new(CTRL_SHIFT, b'N'),
+            Slot::TeleportNearby => Key::new(CTRL_SHIFT, b'T'),
+            Slot::TeleportBack => Key::new(CTRL_SHIFT, b'B'),
+            Slot::TrackNext => Key::new(CTRL_SHIFT, b'R'),
         }
     }
 }
@@ -48,29 +69,46 @@ struct Saved {
     /// 0.7's PIN HERE took a shot: the key a user gave it stays here.
     #[serde(rename = "pin_here")]
     pin_shot: Option<Vec<u8>>,
+    mark_nearby: Option<Vec<u8>>,
+    show_nearby: Option<Vec<u8>>,
+    teleport_nearby: Option<Vec<u8>>,
+    teleport_back: Option<Vec<u8>>,
+    track_next: Option<Vec<u8>>,
+}
+
+/// Each slot's field in `Saved`, read and written.
+macro_rules! extras {
+    ($($slot:ident: $field:ident),* $(,)?) => {
+        impl Saved {
+            fn extra(&self, slot: Slot) -> &Option<Vec<u8>> {
+                match slot {
+                    $(Slot::$slot => &self.$field,)*
+                }
+            }
+
+            fn extra_mut(&mut self, slot: Slot) -> &mut Option<Vec<u8>> {
+                match slot {
+                    $(Slot::$slot => &mut self.$field,)*
+                }
+            }
+        }
+    };
+}
+
+extras! {
+    Minimap: minimap,
+    ZoomIn: zoom_in,
+    ZoomOut: zoom_out,
+    PinHere: pin_here,
+    PinShot: pin_shot,
+    MarkNearby: mark_nearby,
+    ShowNearby: show_nearby,
+    TeleportNearby: teleport_nearby,
+    TeleportBack: teleport_back,
+    TrackNext: track_next,
 }
 
 impl Saved {
-    fn extra(&self, slot: Slot) -> &Option<Vec<u8>> {
-        match slot {
-            Slot::Minimap => &self.minimap,
-            Slot::ZoomIn => &self.zoom_in,
-            Slot::ZoomOut => &self.zoom_out,
-            Slot::PinHere => &self.pin_here,
-            Slot::PinShot => &self.pin_shot,
-        }
-    }
-
-    fn extra_mut(&mut self, slot: Slot) -> &mut Option<Vec<u8>> {
-        match slot {
-            Slot::Minimap => &mut self.minimap,
-            Slot::ZoomIn => &mut self.zoom_in,
-            Slot::ZoomOut => &mut self.zoom_out,
-            Slot::PinHere => &mut self.pin_here,
-            Slot::PinShot => &mut self.pin_shot,
-        }
-    }
-
     fn overlay_key(&self) -> Key {
         self.hotkey.as_ref().and_then(|vks| Key::from_vks(vks.iter().copied())).unwrap_or(DEFAULT)
     }

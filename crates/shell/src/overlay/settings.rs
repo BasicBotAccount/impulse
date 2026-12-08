@@ -18,13 +18,18 @@ use crate::{
     ui::{key, text::t},
 };
 
-/// The tab's hotkey rows and the HUD cog's: the overlay's own (`None`), then the minimap's; each with its hint. PIN HERE's
-/// are the map's.
-pub(super) const ROWS: [(Option<Slot>, Message); 4] = [
+/// The tab's hotkey rows: the overlay's own (`None`), then the minimap's and Nearby's; each with its hint. PIN HERE's are
+/// the map's. The HUD's docks have theirs in their own settings.
+const ROWS: [(Option<Slot>, Message); 9] = [
     (None, key::OVERLAY_HOTKEY_HINT),
     (Some(Slot::Minimap), key::OVERLAY_MINIMAP_HOTKEY_HINT),
     (Some(Slot::ZoomIn), key::OVERLAY_ZOOM_IN_HOTKEY_HINT),
     (Some(Slot::ZoomOut), key::OVERLAY_ZOOM_OUT_HOTKEY_HINT),
+    (Some(Slot::MarkNearby), key::OVERLAY_MARK_NEARBY_HOTKEY_HINT),
+    (Some(Slot::ShowNearby), key::OVERLAY_SHOW_NEARBY_HOTKEY_HINT),
+    (Some(Slot::TeleportNearby), key::OVERLAY_TELEPORT_NEARBY_HOTKEY_HINT),
+    (Some(Slot::TeleportBack), key::OVERLAY_TELEPORT_BACK_HOTKEY_HINT),
+    (Some(Slot::TrackNext), key::OVERLAY_TRACK_NEXT_HOTKEY_HINT),
 ];
 
 pub struct OverlaySettings {

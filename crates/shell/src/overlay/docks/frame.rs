@@ -1,5 +1,5 @@
-//! How docks look: the frame around a dock's content, the toolbar of toggles, and the window's mouse while
-//! one is moved or sized.
+//! How docks look: the frame around a dock's content, its settings' cog, the toolbar of toggles, and the window's mouse
+//! while one is moved or sized.
 
 use gpui_kit::{
     AnyElement, App, Bounds, CursorStyle, DispatchPhase, Div, Entity, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -10,15 +10,30 @@ use tweak_ui::{
     widgets::{Press, WithTip, control, icon, icon_button, pop, text, tip},
 };
 
-use super::{Docks, Spec};
+use super::{
+    Docks, Spec,
+    tweaks::{Tweaks, cog},
+};
 use crate::ui::{assets::Icon, key, text::t};
 
 pub(super) const HEADER: f32 = 32.;
 const GRIP: f32 = 14.;
 const TOGGLE: f32 = 40.;
 
+/// A dock whose content is `content` tall: its header and the border `pop` draws added.
+pub fn tall(content: f32) -> Pixels {
+    px(HEADER + 2. + content)
+}
+
+/// A shown dock: its content, and its settings, if it has any.
+pub struct Docked {
+    pub spec: &'static Spec,
+    pub content: AnyElement,
+    pub tweaks: Option<Tweaks>,
+}
+
 /// The frames around `docked`, the shown docks back to front with their content.
-pub fn frame(docks: &Entity<Docks>, docked: Vec<(&'static Spec, AnyElement)>, window: &Window, cx: &App) -> Vec<AnyElement> {
+pub fn frame(docks: &Entity<Docks>, docked: Vec<Docked>, window: &Window, cx: &App) -> Vec<AnyElement> {
     let tk = tokens(cx);
     let state = docks.read(cx);
     let screen = window.viewport_size();
@@ -31,9 +46,10 @@ pub fn frame(docks: &Entity<Docks>, docked: Vec<(&'static Spec, AnyElement)>, wi
     };
     docked
         .into_iter()
-        .map(|(spec, content)| {
+        .map(|Docked { spec, content, tweaks }| {
             let bounds = state.bounds(spec, screen);
-            let hide = docks.clone();
+            let (hide, raise) = (docks.clone(), docks.clone());
+            let cog = tweaks.map(|tweaks| cog(docks, spec, tweaks, cx));
             pop(cx)
                 .id(spec.id)
                 .occlude()
@@ -41,7 +57,7 @@ pub fn frame(docks: &Entity<Docks>, docked: Vec<(&'static Spec, AnyElement)>, wi
                 .left(bounds.origin.x)
                 .top(bounds.origin.y)
                 .w(bounds.size.width)
-                .h(bounds.size.height)
+                .map(|frame| if spec.fits { frame.max_h(bounds.size.height) } else { frame.h(bounds.size.height) })
                 .overflow_hidden()
                 .flex()
                 .flex_col()
@@ -59,6 +75,7 @@ pub fn frame(docks: &Entity<Docks>, docked: Vec<(&'static Spec, AnyElement)>, wi
                         .child(div().size(px(7.)).flex_none().bg(tk.color.accent.base))
                         .child(text(Text::Label, t(cx, spec.title), cx).text_color(tk.color.text_1))
                         .child(div().flex_1())
+                        .children(cog)
                         // Occluding, it keeps its press from the header's drag.
                         .child(
                             icon_button("close", t(cx, key::CLOSE), icon(Icon::Close.path(), 11., tk.color.text_3), 28., cx)
@@ -68,8 +85,7 @@ pub fn frame(docks: &Entity<Docks>, docked: Vec<(&'static Spec, AnyElement)>, wi
                 )
                 .child(
                     div()
-                        .flex_1()
-                        .min_h_0()
+                        .when(!spec.fits, |body| body.flex_1().min_h_0())
                         .overflow_hidden()
                         .when(spec.body_moves, |body| body.on_mouse_down(MouseButton::Left, grab(spec, false)))
                         .child(content),
@@ -88,6 +104,11 @@ pub fn frame(docks: &Entity<Docks>, docked: Vec<(&'static Spec, AnyElement)>, wi
                             .on_mouse_down(MouseButton::Left, grab(spec, true)),
                     )
                 })
+                // Last and not blocking: over the dock's own parts, under a popup or a dock above, which keep their
+                // press from it.
+                .child(
+                    div().absolute().inset_0().capture_any_mouse_down(move |_, _, cx| raise.update(cx, |docks, cx| docks.raise(spec, cx))),
+                )
                 .into_any_element()
         })
         .collect()
@@ -154,20 +175,12 @@ pub fn toggles(docks: &Entity<Docks>, cx: &App, usable: impl Fn(&Spec) -> bool) 
         .collect()
 }
 
-/// On the window, not an element: a press over any dock raises it, and a moved or sized one follows the
-/// pointer past its own edges.
+/// On the window, not an element: a moved or sized dock follows the pointer past its own edges.
 pub fn input(docks: &Entity<Docks>) -> impl IntoElement {
     let docks = docks.clone();
     canvas(
         |_, _, _| {},
         move |_, _, window, _| {
-            let pressed = docks.clone();
-            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                if phase == DispatchPhase::Capture {
-                    let screen = window.viewport_size();
-                    pressed.update(cx, |docks, cx| docks.press(event.position, screen, cx));
-                }
-            });
             let moved = docks.clone();
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble && moved.read(cx).grab.is_some() {

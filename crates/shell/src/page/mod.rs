@@ -5,17 +5,19 @@ mod disclaimer;
 mod header;
 mod hero;
 mod hosted;
+mod pane;
 mod setup_notice;
 mod signed_out;
 mod status;
+mod trouble_notice;
 mod update_notice;
 
 use std::sync::Arc;
 
 use client::{Registry, library::Game, storage::Paths};
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, IntoElement, KeystrokeEvent, Modifiers, Render, ScrollHandle, StyleRefinement, Window,
-    component::{h_flex, scroll::ScrollableElement, v_flex},
+    App, Context, Entity, IntoElement, KeystrokeEvent, Modifiers, Render, ScrollHandle, StyleRefinement, Window,
+    component::{h_flex, v_flex},
     div,
     prelude::*,
     px,
@@ -28,37 +30,33 @@ use crate::{
     cheats::CheatList,
     crash,
     help::{Bridge, Help},
-    hotkeys::{HotkeySettings, Hotkeys, hotkeys_scope},
+    hotkeys::{HotkeySettings, Hotkeys},
     input::Input,
-    library::{GamePicker, Library, Marks, Sidebar, sidebar_edge, vacant},
+    library::{GamePicker, Library, Marks, Sidebar, sidebar_edge},
     log_view::{LogEvent, LogView},
-    map::{MapEvent, MapView, Maps, map_panel, paneled},
+    map::{MapEvent, MapView, Maps},
     overlay::{Entered, Hud, InGame, Layer, OverlaySettings, pin_caps},
     plugins::{Plugins, PluginsView},
     remote::{Remote, RemoteView, Serve},
     resources::{Resources, ResourcesEvent, ResourcesView},
-    run::{Ask, Elevation, RunEvent, Runs, session_panel},
-    settings::{Folders, Looked, Panels, Settings, SettingsView, Tabs},
+    run::{Ask, Elevation, RunEvent, Runs},
+    settings::{Folders, Looked, Settings, SettingsView, Tabs},
     setup::Setup,
     sounds::{Cues, SoundsView},
     sources::Sources,
+    sync::{CloudSync, FilesCame, OpenSync, SyncChip, SyncView, Syncer},
     systray::TrayIcon,
     trainer::{TrainerEvent, Trainers},
     update::{UpdatePanel, Updates},
 };
 use disclaimer::Disclaimer;
 use header::{header, search_box};
-use hero::{Hero, banner, pinned};
+use hero::Hero;
 use hosted::HostedGame;
 use setup_notice::SetupNotice;
 use signed_out::SignedOut;
 use status::status_bar;
 use update_notice::{Opened, Settled, UpdateNotice};
-
-// Below this pane width the side panels drop under the cheat list.
-const WIDE_PANE: f32 = 900.;
-const SIDE_WIDTH: f32 = 280.;
-const SESSION_WIDTH: f32 = 300.;
 
 pub struct Page {
     account: Entity<Account>,
@@ -97,16 +95,24 @@ pub struct Page {
     _sources: Entity<Sources>,
 }
 
+/// What the app gives the window besides the registry and the plugins.
+pub struct Provided {
+    /// The remote panel's server, in a build with it.
+    pub serve: Option<Serve>,
+    pub elevation: Elevation,
+    pub cloud: CloudSync,
+}
+
 impl Page {
     pub fn new(
         registry: Arc<Registry>,
         plugins: Arc<client::plugins::Plugins>,
         paths: Paths,
-        serve: Option<Serve>,
-        elevation: Elevation,
+        provided: Provided,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let Provided { serve, elevation, cloud } = provided;
         let sources = cx.new(|cx| Sources::new(&registry, cx));
         let settings = cx.new(|cx| Settings::new(&paths, registry.clone(), &sources, cx));
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
@@ -130,8 +136,10 @@ impl Page {
         let maps = cx.new(|cx| Maps::new(registry.clone(), &paths, library.clone(), runs.clone(), trainers.clone(), &sources, cx));
         // The map panel reads the open game's offers and the titles to link.
         cx.observe(&maps, |_, _, cx| cx.notify()).detach();
-        let resources = cx.new(|cx| Resources::new(registry.clone(), &paths, &sources, cx));
+        let resources = cx.new(|cx| Resources::new(registry.clone(), &paths, &sources, maps.clone(), cx));
         let plugins = cx.new(|cx| Plugins::new(plugins, cx));
+        let sync = cx.new(|cx| Syncer::new(cloud.store, cloud.account, maps.clone(), settings.clone(), &paths, cx));
+        cx.subscribe(&sync, |page, _, _: &FilesCame, cx| page.maps.update(cx, |maps, cx| maps.files_came(cx))).detach();
         // Only a source the page reads from reloads it: a plugin's answer cache must not stop a live trainer.
         let plays = registry.clone();
         cx.subscribe(&resources, move |page, _, event: &ResourcesEvent, cx| match event {
@@ -150,7 +158,8 @@ impl Page {
         let hotkeys = cx.new(|cx| Hotkeys::new(&paths, &library, trainers.clone(), runs.clone(), input, window, cx));
         cx.observe(&hotkeys, |_, _, cx| cx.notify()).detach();
         let pin_caps = pin_caps(&layer, &hotkeys, &trainers, cx);
-        let map = cx.new(|cx| MapView::new(maps.clone(), &library, &paths, pin_caps, window, cx));
+        let chip = cx.new(|cx| SyncChip::new(sync.clone(), cx));
+        let map = cx.new(|cx| MapView::new(maps.clone(), &library, &paths, pin_caps, chip.clone().into(), window, cx));
         cx.subscribe_in(&map, window, |page, map, event: &MapEvent, window, cx| match event {
             MapEvent::Up => page.help.update(cx, |help, cx| help.map_tour(false, window, cx)),
             MapEvent::Tour => page.help.update(cx, |help, cx| help.map_tour(true, window, cx)),
@@ -166,17 +175,23 @@ impl Page {
         let updates = cx.new(|cx| Updates::new(settings.clone(), runs.clone(), &paths, cx));
         cx.observe(&updates, |_, _, cx| cx.notify()).detach();
         let update_notice = cx.new(|cx| UpdateNotice::new(updates.clone(), signed_out.clone(), window, cx));
+        trouble_notice::listen(window, cx);
         let update_panel = cx.new(|cx| UpdatePanel::new(updates.clone(), settings.clone(), cx));
+        let resources_view = cx.new(|cx| ResourcesView::new(resources.clone(), hotkeys.clone(), sync.clone(), cx));
         let tabs = Tabs {
             overlay: cx.new(|cx| OverlaySettings::new(layer.clone(), hotkeys.clone(), trainers.clone(), settings.clone(), cx)).into(),
             hotkeys: cx.new(|cx| HotkeySettings::new(hotkeys.clone(), cx)).into(),
             sounds: cx.new(|cx| SoundsView::new(settings.clone(), cues.clone(), cx)).into(),
-            resources: cx.new(|cx| ResourcesView::new(resources.clone(), cx)).into(),
+            resources: resources_view.clone().into(),
+            sync: cx.new(|cx| SyncView::new(sync, cx)).into(),
             plugins: cx.new(|cx| PluginsView::new(plugins.clone(), window, cx)).into(),
             about: cx.new(|_| AboutView::new(update_panel.into())).into(),
         };
         let open_setup = move |window: &mut Window, cx: &mut App| setup_notice.update(cx, |notice, cx| notice.open(window, cx));
         let settings_view = cx.new(|cx| SettingsView::new(settings.clone(), folders, tabs, open_setup, window, cx));
+        // The sync's chip beside the map, and the Resources row that names it, lead to its tab.
+        cx.subscribe_in(&chip, window, |page, _, _: &OpenSync, window, cx| page.open_sync(window, cx)).detach();
+        cx.subscribe_in(&resources_view, window, |page, _, _: &OpenSync, window, cx| page.open_sync(window, cx)).detach();
         let remote_view = serve.map(|serve| {
             let owners = (library.clone(), trainers.clone(), runs.clone());
             let remote = cx.new(|cx| Remote::new(serve, settings.clone(), owners, &paths, cx));
@@ -292,6 +307,13 @@ impl Page {
         }
     }
 
+    /// Settings on its SYNC tab; not over a game, where a dialog of the window would hide behind it.
+    fn open_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.layer.read(cx).is_over() {
+            self.settings_view.update(cx, |view, cx| view.open_sync(window, cx));
+        }
+    }
+
     /// The map `Root` shows over the page.
     pub fn map(&self) -> &Entity<MapView> {
         &self.map
@@ -341,55 +363,14 @@ impl Page {
         cx.notify();
     }
 
-    fn pane(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let tk = tweak_ui::tokens(cx);
-        let Some(game) = self.game(cx) else {
-            return div().flex_1().p(tk.u(6.)).child(vacant(self.library.read(cx), cx)).into_any_element();
-        };
-        let cheats = self.cheat_list.clone().into_any_element();
-        let mapped = paneled(&self.map, cx);
-        // A game not installed has no session.
-        let installed = game.installed();
-        let body = div().flex().gap(tk.u(5.)).px(tk.u(6.)).pt(tk.u(5.)).pb(tk.u(7.));
-        let body = match self.settings.read(cx).prefs().panels {
-            // Without a map the session takes the row alone, as a strip.
-            Panels::Top if !mapped => body.flex_col().when(installed, |body| body.child(self.session(&game, true, cx))).child(cheats),
-            Panels::Top => {
-                let map = map_panel(&self.map, &game, cx).flex_1().min_w_0();
-                let row = h_flex().items_stretch().gap(tk.u(4.)).child(map);
-                let row = row.when(installed, |row| row.child(self.session(&game, false, cx).w(px(SESSION_WIDTH)).flex_none()));
-                body.flex_col().child(row).child(cheats)
-            }
-            Panels::Side => {
-                let wide = window.viewport_size().width >= px(self.sidebar.read(cx).width(cx) + WIDE_PANE);
-                let side = match wide {
-                    true => v_flex().flex_none(),
-                    false => h_flex().items_start(),
-                };
-                let side = side.gap(tk.u(4.)).child(map_panel(&self.map, &game, cx).w(px(SIDE_WIDTH)).flex_none());
-                let side = side.when(installed, |side| side.child(self.session(&game, false, cx).when(!wide, |panel| panel.flex_1())));
-                body.when(!wide, |body| body.flex_col()).when(wide, |body| body.items_start()).child(cheats).child(side)
-            }
-        };
-        let banner = banner(&game, self.trainers.read(cx), !self.settings.read(cx).prefs().no_banner, cx);
-        let pane = v_flex().id("pane").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(banner).child(body.flex_none());
-        div()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .child(pane)
-            .child(pinned(&self.hero, &self.scroll, cx))
-            .vertical_scrollbar(&self.scroll)
-            .into_any_element()
-    }
-
-    /// Ctrl+K (the search) and F1 (HELP), seen whatever has the focus (a key nobody binds reaches no element then); not
-    /// over the game, a dialog or a tour.
+    /// Ctrl+K (the search), Ctrl+F (the mods' filter) and F1 (HELP), seen whatever has the focus (a key nobody binds
+    /// reaches no element then); not over the game, a dialog or a tour.
     fn keys(&mut self, event: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
-        let search = keystroke.key == "k" && keystroke.modifiers == Modifiers::control();
-        if !search && (keystroke.key != "f1" || keystroke.modifiers.modified()) {
+        let control = keystroke.modifiers == Modifiers::control();
+        let help = keystroke.key == "f1" && !keystroke.modifiers.modified();
+        let (search, filter) = (control && keystroke.key == "k", control && keystroke.key == "f");
+        if !(search || filter || help) {
             return;
         }
         let covered = Dialogs::of(window, cx).is_some_and(|dialogs| dialogs.any_open(cx))
@@ -397,15 +378,16 @@ impl Page {
             || self.log.read(cx).is_open()
             || self.layer.read(cx).is_over()
             || self.map_modal(cx);
-        match (covered, search) {
-            (true, _) => {}
-            (false, true) => self.picker.update(cx, |picker, cx| picker.find(window, cx)),
-            (false, false) => self.help.update(cx, |help, cx| help.open(window, cx)),
+        if covered {
+            return;
         }
-    }
-
-    fn session(&self, game: &Game, strip: bool, cx: &App) -> Div {
-        session_panel(self.runs.read(cx), self.trainers.read(cx), game, strip, hotkeys_scope(&self.hotkeys, cx), cx)
+        if search {
+            self.picker.update(cx, |picker, cx| picker.find(window, cx));
+        } else if filter {
+            self.cheat_list.update(cx, |list, cx| list.find(window, cx));
+        } else {
+            self.help.update(cx, |help, cx| help.open(window, cx));
+        }
     }
 }
 

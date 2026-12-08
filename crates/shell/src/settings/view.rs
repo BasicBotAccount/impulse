@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    AnyView, App, Context, Div, Entity, EventEmitter, IntoElement, Render, SharedString, Window,
+    AnyElement, AnyView, App, Context, Div, Entity, EventEmitter, IntoElement, Render, SharedString, Window,
     component::{h_flex, input::InputState, scroll::ScrollableElement},
     div,
     prelude::*,
@@ -12,7 +12,7 @@ use gpui_kit::{
 use i18n::Key;
 use tweak_ui::{
     Role, Text, tokens,
-    widgets::{DialogHandle, WithTip, badge, clipped, hint, icon, name, switch, tabs, tip},
+    widgets::{DialogHandle, Shade, WithTip, badge, clipped, hint, icon, name, switch, tabs, text, tip},
 };
 
 use super::{Folders, Prefs, Settings, Shown, fonts::Face, look_fields::LookFields};
@@ -32,17 +32,19 @@ enum Tab {
     Sounds,
     App,
     Resources,
+    Sync,
     Plugins,
     About,
 }
 
-const TABS: [(Key, Tab); 8] = [
+const TABS: [(Key, Tab); 9] = [
     (key::SETTINGS_APPEARANCE, Tab::Appearance),
     (key::SETTINGS_OVERLAY, Tab::Overlay),
     (key::SETTINGS_HOTKEYS, Tab::Hotkeys),
     (key::SETTINGS_SOUNDS, Tab::Sounds),
     (key::SETTINGS_APP, Tab::App),
     (key::SETTINGS_RESOURCES, Tab::Resources),
+    (key::SETTINGS_SYNC, Tab::Sync),
     (key::SETTINGS_PLUGINS, Tab::Plugins),
     (key::SETTINGS_ABOUT, Tab::About),
 ];
@@ -73,6 +75,7 @@ pub struct Tabs {
     pub hotkeys: AnyView,
     pub sounds: AnyView,
     pub resources: AnyView,
+    pub sync: AnyView,
     pub plugins: AnyView,
     pub about: AnyView,
 }
@@ -142,11 +145,18 @@ impl SettingsView {
         }
         // What the last look left open or refused is cleared as the next opens: the card drew it through its exit.
         (self.menu, self.refused, self.renaming) = (None, None, None);
-        self.dialog = show(titled(key::SETTINGS, 640., cx.entity(), cx), window, cx);
+        self.dialog = show(titled(key::SETTINGS, 704., cx.entity(), cx), window, cx);
         // An update may have installed a newer version since the last look.
         self.folders.update(cx, |folders, cx| folders.scan(cx));
         self.fields_follow(window, cx);
         cx.emit(Looked);
+        cx.notify();
+    }
+
+    /// Opens Settings on the SYNC tab.
+    pub fn open_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab = Tab::Sync;
+        self.open(window, cx);
         cx.notify();
     }
 
@@ -170,10 +180,9 @@ impl SettingsView {
             })
             .ok();
         })
-        .vertical()
+        .compact()
         .badge(plugins, alpha.clone(), badge(alpha, Role::Warning, cx));
-        let tk = tokens(cx);
-        div().w(px(168.)).flex_none().py(tk.u(2.)).border_r_1().border_color(tk.color.stroke_1).child(strip)
+        div().flex_none().px(tokens(cx).u(2.)).child(strip)
     }
 
     fn app(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -217,14 +226,15 @@ impl SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().flex().items_stretch().min_h(px(300.)).child(self.tabs(cx)).child(
-            div().id("settings-page").flex_1().min_w_0().overflow_y_scrollbar().child(match self.tab {
+        div().flex().flex_col().min_h(px(300.)).child(self.tabs(cx)).child(
+            div().id("settings-page").flex_1().min_h_0().overflow_y_scrollbar().child(match self.tab {
                 Tab::Appearance => self.appearance(cx).into_any_element(),
                 Tab::Overlay => self.tabs.overlay.clone().into_any_element(),
                 Tab::Hotkeys => self.tabs.hotkeys.clone().into_any_element(),
                 Tab::Sounds => self.tabs.sounds.clone().into_any_element(),
                 Tab::App => self.app(cx).into_any_element(),
                 Tab::Resources => self.tabs.resources.clone().into_any_element(),
+                Tab::Sync => self.tabs.sync.clone().into_any_element(),
                 Tab::Plugins => self.tabs.plugins.clone().into_any_element(),
                 Tab::About => self.tabs.about.clone().into_any_element(),
             }),
@@ -234,21 +244,30 @@ impl Render for SettingsView {
 
 /// A setting's name over what it does (none: no line).
 pub fn label(title: impl Into<SharedString>, about: impl Into<SharedString>, cx: &App) -> Div {
-    described(title, about.into(), None, false, cx)
+    described(title, about.into(), None, false, None, cx)
 }
 
 /// `note`: a yellow (i) after the name, the text in its tip.
 /// `cut`: the hint stays on one line, cut where the box ends, its whole in a tip.
-fn described(title: impl Into<SharedString>, about: SharedString, note: Option<SharedString>, cut: bool, cx: &App) -> Div {
+/// `after`: a mark of the caller's after the name and the note.
+fn described(
+    title: impl Into<SharedString>,
+    about: SharedString,
+    note: Option<SharedString>,
+    cut: bool,
+    after: Option<AnyElement>,
+    cx: &App,
+) -> Div {
     let tk = tokens(cx);
     // Ids of their own: a tab's rows share one id scope, and a tip is keyed by its id.
     let note = note.map(|note| div().id(note.clone()).child(icon(Icon::Info.path(), 13., tk.color.warning.ink)).tip(tip(note)));
-    let label = div().flex().flex_col().child(h_flex().gap(tk.u(1.5)).child(name(title, cx)).children(note));
+    let label = div().flex().flex_col().child(h_flex().gap(tk.u(1.5)).child(name(title, cx)).children(note).children(after));
     if about.is_empty() {
         return label;
     }
-    // A pixel over the kit's hint: the HUD's mono hint reads small in a settings row.
-    let size = tk.text(tk.character.of_text(Text::Hint).size) + px(1.);
+    // A pixel over the kit's hint where it is mono: that reads small in a settings row.
+    let face = tk.character.of_text(Text::Hint);
+    let size = tk.text(face.size) + if face.mono { px(1.) } else { px(0.) };
     let about = match cut {
         true => clipped(about.clone(), Text::Hint, about).text_color(tk.color.text_3).text_size(size).into_any_element(),
         false => hint(about, cx).text_size(size).into_any_element(),
@@ -275,5 +294,30 @@ pub fn noted(title: impl Into<SharedString>, about: impl Into<SharedString>, not
         .gap(tk.u(4.))
         .border_b_1()
         .border_color(tk.color.stroke_1)
-        .child(described(title, about, note, true, cx).flex_1().min_w_0())
+        .child(described(title, about, note, true, None, cx).flex_1().min_w_0())
+}
+
+/// A store's row: its mark, name, what it holds and its size; the caller adds the action.
+pub fn entry(mark: Option<Shade>, title: SharedString, about: SharedString, size: SharedString, cx: &App) -> Div {
+    entry_with(mark, title, about, size, None, cx)
+}
+
+/// `entry` with a tag after the name: what the store's content is in.
+pub fn entry_with(
+    mark: Option<Shade>,
+    title: SharedString,
+    about: SharedString,
+    size: SharedString,
+    tag: Option<AnyElement>,
+    cx: &App,
+) -> Div {
+    let tk = tokens(cx);
+    h_flex()
+        .min_h(px(52.))
+        .gap(tk.u(3.))
+        .border_b_1()
+        .border_color(tk.color.stroke_1)
+        .children(mark.map(|mark| mark.square(10.)))
+        .child(described(title, about, None, false, tag, cx).flex_1().min_w_0())
+        .child(text(Text::Code, size, cx).text_color(tk.color.text_1))
 }

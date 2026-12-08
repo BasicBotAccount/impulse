@@ -23,13 +23,13 @@ use tweak_ui::{
 use super::{
     Card, Confirm,
     media::paste_into,
-    parts::{action, badge, field_height, foot, found, head, labelled, name, named, section, title},
+    parts::{action, badge, field_height, foot, found, head, labelled, name, named, section, title, track},
 };
 use crate::{
     Load,
     map::{
         axis,
-        board::{Board, Target, plane},
+        board::{Board, Pinned, Target, plane},
         decimal,
         groups::{GroupPicker, IconPicker, icon_name, swatches, worn},
         kind,
@@ -63,7 +63,7 @@ fn edits<T: EventEmitter<InputEvent>>(input: &Entity<T>, text: fn(&T) -> String,
             let text = text(input.read(cx));
             card.board.update(cx, |board, cx| board.edit_mark(edit(text), cx));
         }
-        InputEvent::Blur => card.board.update(cx, |board, _| board.save()),
+        InputEvent::Blur => card.board.update(cx, |board, cx| board.save(cx)),
         _ => {}
     })
     .detach();
@@ -204,7 +204,8 @@ impl Card {
             let id = id.clone();
             self.teleport(board.can_teleport_to_mark(map, mark), move |board, cx| board.teleport_to_mark(&id, cx), cx)
         });
-        Some(self.frame("mark-card", parts, foot(found, teleport, board.running(), cx), cx))
+        let track = track(board, map, Pinned::Mine(id.clone()), cx);
+        Some(self.frame("mark-card", parts, foot(found, teleport, track, board.running(), cx), cx))
     }
 
     /// My map's pin, every part of it to change.
@@ -223,7 +224,7 @@ impl Card {
         let recolor = |card: &mut Self, hex, cx: &mut Context<Self>| {
             card.board.update(cx, |board, cx| {
                 board.edit_mark(PinEdit::Color(hex), cx);
-                board.save();
+                board.save(cx);
             })
         };
         let swatches = h_flex().gap(tk.u(2.)).children(swatches("mark-color", Some(color), recolor, cx));

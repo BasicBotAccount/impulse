@@ -21,9 +21,14 @@ use crate::{
     trainer::{TrainerEvent, Trainers},
 };
 
-/// The HUD's layer, the whole game's frame with the input, and the minimap window's.
+/// The HUD's layer, the whole game's frame with the input, then Glance's panes'.
 pub(super) const HUD_LAYER: u32 = 0;
 pub(super) const GLANCE_LAYER: u32 = 1;
+pub(super) const NEARBY_LAYER: u32 = 2;
+pub(super) const TOASTS_LAYER: u32 = 3;
+pub(super) const TRACKING_LAYER: u32 = 4;
+/// Every layer: a shot hides them all.
+const LAYERS: [u32; 5] = [HUD_LAYER, GLANCE_LAYER, NEARBY_LAYER, TOASTS_LAYER, TRACKING_LAYER];
 // Past it the overlay enters anyway: a small windowed game.
 const MAIN_WINDOW_WITHIN: Duration = Duration::from_secs(60);
 const MAIN_WINDOW_POLL: Duration = Duration::from_millis(500);
@@ -36,6 +41,8 @@ pub(super) enum InGameEvent {
     Canvas(CanvasEvent),
     /// The canvas was dropped or ended.
     Gone,
+    /// The canvas was refused or did not get ready in time (`stalled`).
+    Stalled,
     /// The live game's overlay was turned off or on (`off`).
     Off,
 }
@@ -202,13 +209,21 @@ impl InGame {
         self.ready
     }
 
-    /// The source refused the canvas, or it came and did not get ready in time.
+    /// The source refused the canvas, or it came and did not get ready with its size in time.
     pub(super) fn stalled(&self) -> bool {
         match self.landed {
-            Some(Some(at)) => !self.ready && at.elapsed() > READY_WITHIN,
+            Some(Some(at)) => self.size().is_none() && at.elapsed() >= READY_WITHIN,
             Some(None) => true,
             None => false,
         }
+    }
+
+    /// IN-GAME and the canvas still on its way: the overlay goes into the game once it comes. Under Wine it is the only
+    /// way in, so it never stops coming.
+    pub(super) fn coming(&self) -> bool {
+        self.mode == OverlayMode::InGame
+            && self.size().is_none()
+            && (client::wine() || !self.stalled() && (self.asking || self.landed.is_some()))
     }
 
     /// The game's frame as the overlay draws in it, once ready and known.
@@ -244,7 +259,7 @@ impl InGame {
         let (layers, veil) = (self.layers.as_ref()?, self.veil.as_ref()?);
         veil.shots.set(veil.shots.get() + 1);
         // Every layer: one whose mirror is being replaced still shows its old frame.
-        for layer in [HUD_LAYER, GLANCE_LAYER] {
+        for layer in LAYERS {
             layers.hide(layer);
         }
         Some(Veiled(veil.clone()))
@@ -327,10 +342,22 @@ impl InGame {
             // Not a game its source draws in, or another host holds the overlay: the HUD stays over the game.
             Err(failure) => {
                 self.landed = Some(None);
+                cx.emit(InGameEvent::Stalled);
                 return log::debug!("no in-game overlay: {:?}", failure.kind);
             }
         };
         self.landed = Some(Some(Instant::now()));
+        cx.spawn(async move |in_game, cx| {
+            cx.background_executor().timer(READY_WITHIN).await;
+            in_game
+                .update(cx, |in_game, cx| {
+                    if generation == in_game.generation && in_game.stalled() {
+                        cx.emit(InGameEvent::Stalled);
+                    }
+                })
+                .ok();
+        })
+        .detach();
         let layers: Rc<dyn Layers> = layers.into();
         let last = RefCell::default();
         self.veil = Some(Rc::new(Veil { layers: Rc::downgrade(&layers), shots: Cell::new(0), last }));

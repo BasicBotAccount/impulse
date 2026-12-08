@@ -24,13 +24,14 @@ pub const CAPACITY: usize = 5000;
 const FILE_LIMIT: u64 = 2 << 20;
 const APP: &str = "impulse";
 /// The workspace's crates: their records are kept from Debug up, the others' from Warn.
-const OURS: [&str; 24] = [
+const OURS: [&str; 25] = [
     APP,
     "agent",
     "capture",
     "checks",
     "client",
     "disk",
+    "drive",
     "fetch",
     "firewall",
     "i18n",
@@ -133,6 +134,14 @@ pub fn closing() {
     // The flag first: another thread may already be logging the teardown.
     CLOSING.store(true, Ordering::Relaxed);
     log::info!("closing");
+}
+
+/// Empties the log files. The writer's lock is held, so no line lands in the middle.
+pub fn clear() -> io::Result<()> {
+    let Some(journal) = JOURNAL.get() else { return Ok(()) };
+    let mut state = journal.lock();
+    // No writer when the file could not be opened or a write failed: the files still go.
+    state.file.as_mut().map_or_else(|| file::clear(&journal.dir), file::Sink::clear)
 }
 
 pub fn dir() -> Option<&'static Path> {

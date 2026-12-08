@@ -108,6 +108,11 @@ impl Icons {
         }));
     }
 
+    /// Files came (sync): My icons that did not load are asked for again at the next `want`.
+    pub fn retry(&mut self) {
+        self.mine.retain(|_, icon| icon.is_some());
+    }
+
     /// An icon just uploaded, decoded already.
     pub fn insert(&mut self, name: Rc<str>, icon: RgbaImage, cx: &mut Context<Self>) {
         self.mine.insert(name, Some(icon));

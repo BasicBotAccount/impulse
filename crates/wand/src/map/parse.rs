@@ -282,7 +282,7 @@ pub fn map(raw: &str) -> Result<(model::Map, Vec<Vec<String>>)> {
         pins,
         regions,
         labels,
-        teleport: metadata.supports_teleport == Some(true) && frame.is_some(),
+        teleport: metadata.supports_teleport == Some(true),
         frame,
         unfinished: metadata.is_in_active_development == Some(true),
     };

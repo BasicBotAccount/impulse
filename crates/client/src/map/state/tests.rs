@@ -414,3 +414,57 @@ fn an_import_adds_found_and_the_accounts_pins_once_and_never_unmarks() {
     assert_eq!(saved.pins().map(|pin| pin.name.as_str()).collect::<Vec<_>>(), ["flat"]);
     assert_eq!(saved.import(&map, &account), Imported::default());
 }
+
+#[test]
+fn a_maps_folder_names_its_map_and_a_folder_from_before_is_named_at_load() {
+    let (dir, paths) = data("ident");
+    let (first, second) = (id("a-long-id-".repeat(30).as_str()), id("b"));
+    let mut saved = Saved::load(&paths, &first, &map());
+    saved.toggle_found("p");
+    saved.set_title("Embervale");
+    saved.flush();
+    let listed = |paths: &Paths| {
+        let mut all: Vec<_> = known(paths).unwrap().into_iter().map(|known| (known.id.to_string(), known.title)).collect();
+        all.sort();
+        all
+    };
+    assert_eq!(listed(&paths), [(first.to_string(), "Embervale".to_owned())], "a long id is named whole, not by its hashed folder");
+    // A folder 0.9 made has no identity file.
+    let older = paths.map_files(&second);
+    fs::create_dir_all(older.dir()).unwrap();
+    fs::write(older.progress(), "{}").unwrap();
+    assert_eq!(known(&paths).unwrap().len(), 2, "named by its folders' names");
+    assert!(!older.ident().exists());
+    drop(Saved::load(&paths, &second, &map()));
+    assert!(older.ident().exists());
+    let ids: Vec<_> = listed(&paths).into_iter().map(|(id, _)| id).collect();
+    assert_eq!(ids, [first.to_string(), second.to_string()]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn deleting_a_maps_data_turns_marks_off_and_records_into_tombstones_and_leaves_other_maps() {
+    let (dir, paths) = data("erase");
+    let (gone, kept_map) = (id("gone"), id("kept"));
+    let mut saved = Saved::load(&paths, &gone, &map());
+    saved.toggle_found("p");
+    saved.add_category("Camps".to_owned(), 0xFF0000);
+    saved.add_pin(Point { x: 0.1, y: 0.2 }, None, "Spring".to_owned(), None);
+    saved.flush();
+    let mut other = Saved::load(&paths, &kept_map, &map());
+    other.toggle_found("q");
+    other.flush();
+    assert!(kept(&paths, &gone));
+
+    super::erase::erase(&paths, &gone).unwrap();
+    assert!(!kept(&paths, &gone) && kept(&paths, &kept_map));
+    assert!(!paths.map_files(&gone).view().exists());
+    let written: serde_json::Value = serde_json::from_slice(&fs::read(paths.map_files(&gone).preset("mine")).unwrap()).unwrap();
+    assert_eq!(written["pins"][0]["deleted"], true);
+    assert_eq!(known(&paths).unwrap().len(), 2, "the folder stays, named, with its tombstones");
+
+    let back = Saved::load(&paths, &gone, &map());
+    assert!(!back.found("p") && back.pins().next().is_none());
+    assert!(Saved::load(&paths, &kept_map, &map()).found("q"));
+    fs::remove_dir_all(dir).unwrap();
+}

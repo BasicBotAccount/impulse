@@ -153,67 +153,76 @@ impl CheatList {
                 .into_any_element(),
             Kind::Number => {
                 let step = cheat.args.stride();
-                let side = tk.character.controls[Size::Sm as usize].height;
-                let nudge = |id: &'static str, label: Key, glyph: Icon, by: f64| {
-                    let game = printed.game.clone();
-                    pressable((id, index), t(cx, label), Variant::Outline, Role::Neutral, Size::Sm, cx)
-                        .w(px(side))
-                        .px_0()
-                        .child(icon(glyph.path(), 12., tk.color.text_2))
-                        .on_press_unless(
-                            !running,
-                            cx.listener(move |list, _, _, cx| {
-                                list.change_value(&game, index, |cheat, now| cheat.args.clamp(now + by), cx);
-                            }),
-                        )
-                };
                 h_flex()
                     .gap(tk.u(2.))
-                    .child(nudge("decrease", key::DECREASE, Icon::Minus, -step))
+                    .child(self.nudge(&printed.game, index, ("decrease", key::DECREASE, Icon::Minus), -step, running, cx))
                     .when_some(printed.inputs.get(&index), |control, input| {
                         control.child(field(input, name, FIELD, running, Some(value_color), cx))
                     })
-                    .child(nudge("increase", key::INCREASE, Icon::Plus, step))
+                    .child(self.nudge(&printed.game, index, ("increase", key::INCREASE, Icon::Plus), step, running, cx))
                     .into_any_element()
             }
             Kind::Button => self
                 .press(&printed.game, index, key::CHEATS_EXECUTE, key::CHEATS_EXECUTE_DONE, running, cx)
                 .px(tk.u(3.5))
                 .into_any_element(),
-            Kind::Selection => {
-                let options = printed.rows[index].options.clone();
-                let current = value as usize;
-                let width = px(SELECT);
-                let game = printed.game.clone();
-                let list_entity = cx.weak_entity();
-                let on_event = move |event, _: &mut Window, cx: &mut App| {
-                    list_entity
-                        .update(cx, |list, cx| {
-                            match event {
-                                MenuEvent::Pick(option) => {
-                                    list.menu = None;
-                                    // The menu is dropped when another game opens, so the open game is the one it was drawn for.
-                                    if list.selected(cx).as_ref() == Some(&game) && list.is_running(cx) {
-                                        list.change_value(&game, index, |_, _| option as f64, cx);
-                                    }
-                                }
-                                MenuEvent::Open(open) => {
-                                    list.menu = open.then_some(Menu::Cheat(index));
-                                }
-                                MenuEvent::PickIn(..) => {}
-                            }
-                            cx.notify();
-                        })
-                        .ok();
-                };
-                Dropdown::new(move |label| select_face(("select", index), label, cx).w(width), name, options, current, on_event)
-                    .align(Align::End)
-                    .open(self.menu == Some(Menu::Cheat(index)))
-                    .disabled(!running)
-                    .into_any_element()
-            }
+            Kind::Selection => self.selection(index, value as usize, printed, running, cx),
             Kind::Unknown => div().into_any_element(),
         }
+    }
+
+    /// A number's − or +: the value a stride down or up, within its bounds.
+    fn nudge(
+        &self,
+        game: &GameId,
+        index: usize,
+        (id, label, glyph): (&'static str, Key, Icon),
+        by: f64,
+        running: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<gpui_kit::Div> {
+        let tk = tokens(cx);
+        let game = game.clone();
+        pressable((id, index), t(cx, label), Variant::Outline, Role::Neutral, Size::Sm, cx)
+            .w(px(tk.character.controls[Size::Sm as usize].height))
+            .px_0()
+            .child(icon(glyph.path(), 12., tk.color.text_2))
+            .on_press_unless(
+                !running,
+                cx.listener(move |list, _, _, cx| {
+                    list.change_value(&game, index, |cheat, now| cheat.args.clamp(now + by), cx);
+                }),
+            )
+    }
+
+    /// A selection's dropdown of its options, `current` the one on.
+    fn selection(&self, index: usize, current: usize, printed: &Printed, running: bool, cx: &Context<Self>) -> AnyElement {
+        let (name, options) = (printed.rows[index].name.clone(), printed.rows[index].options.clone());
+        let (game, list) = (printed.game.clone(), cx.weak_entity());
+        let on_event = move |event, _: &mut Window, cx: &mut App| {
+            list.update(cx, |list, cx| {
+                match event {
+                    MenuEvent::Pick(option) => {
+                        list.menu = None;
+                        // The menu is dropped when another game opens, so the open game is the one it was drawn for.
+                        if list.selected(cx).as_ref() == Some(&game) && list.is_running(cx) {
+                            list.change_value(&game, index, |_, _| option as f64, cx);
+                        }
+                    }
+                    MenuEvent::Open(open) => {
+                        list.menu = open.then_some(Menu::Cheat(index));
+                    }
+                    MenuEvent::PickIn(..) => {}
+                }
+                cx.notify();
+            })
+            .ok();
+        };
+        Dropdown::new(move |label| select_face(("select", index), label, cx).w(px(SELECT)), name, options, current, on_event)
+            .align(Align::End)
+            .open(self.menu == Some(Menu::Cheat(index)))
+            .disabled(!running)
+            .into_any_element()
     }
 
     /// A button with no state of its own: it confirms the press for a moment.
@@ -272,13 +281,12 @@ impl CheatList {
         let profile = self.trainers.read(cx).trainer_profile(game);
         let (save, kept) = (profile.save_mods, profile.values.len());
         let resettable = if running { sheet.active() > 0 } else { kept > 0 };
-        let label = match kept {
-            0 => t(cx, key::CHEATS_SAVE),
-            _ if running => t(cx, key::CHEATS_SAVE),
-            kept => {
-                let padded = format!("{kept:02}");
-                tf(cx, key::CHEATS_SAVED, &[("saved", Arg::Str(&padded)), ("count", Arg::Num(kept as f64))])
-            }
+        // How many it keeps, once there are some and no run shows its own.
+        let label = if kept == 0 || running {
+            t(cx, key::CHEATS_SAVE)
+        } else {
+            let padded = format!("{kept:02}");
+            tf(cx, key::CHEATS_SAVED, &[("saved", Arg::Str(&padded)), ("count", Arg::Num(kept as f64))])
         };
         let save_tip = t(cx, key::CHEATS_SAVE_TIP);
         h_flex()

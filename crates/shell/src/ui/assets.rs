@@ -49,7 +49,10 @@ icons! {
     External = "external",
     More = "more",
     Player = "player",
+    PlayerArrow = "player-arrow",
+    PlayerDot = "player-dot",
     Heading = "heading",
+    Compass = "compass",
     Plus = "plus",
     Minus = "minus",
     Layers = "layers",
@@ -80,6 +83,13 @@ icons! {
     Camera = "camera",
     Eye = "eye",
     Trash = "trash",
+    Navigation = "navigation",
+    Flag = "flag",
+    Bell = "bell",
+    Cloud = "cloud",
+    CloudOk = "cloud-ok",
+    CloudOff = "cloud-off",
+    Sync = "sync",
 }
 
 /// Impulse's icons, then the kit's icons for stock components.

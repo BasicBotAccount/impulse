@@ -107,7 +107,7 @@ impl MenuItems {
 
 impl Sidebar {
     /// A row's right press: what the menu it opens is for.
-    pub(super) fn on_right(&self, row: MenuTarget, cx: &Context<Self>) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+    pub(super) fn on_right(row: MenuTarget, cx: &Context<Self>) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
         cx.listener(move |sidebar, _, _, _| sidebar.menu_for = Some(row.clone()))
     }
 

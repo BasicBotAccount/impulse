@@ -25,6 +25,7 @@ use tweak_ui::{
 use super::{
     board::{Board, BoardEvent, Target},
     groups::{GroupPicker, IconPicker},
+    kept::KeptPictures,
     markers::Images,
     picture::{ASPECT, fill, picture, stand_in},
 };
@@ -62,6 +63,7 @@ pub struct Card {
     board: Entity<Board>,
     video_dir: PathBuf,
     media_dir: PathBuf,
+    pictures: Entity<KeptPictures>,
     // Which of the open mark's media the card shows, by name; else its first.
     mark_shown: Option<Rc<str>>,
     kept: media::Kept,
@@ -100,7 +102,14 @@ pub struct Card {
 }
 
 impl Card {
-    pub fn new(board: Entity<Board>, video_dir: PathBuf, media_dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        board: Entity<Board>,
+        pictures: Entity<KeptPictures>,
+        video_dir: PathBuf,
+        media_dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (mark_name, mark_note, relabel) = mark::inputs(window, cx);
         let mark_axes = mark::axes(window, cx);
         let groups = cx.new(|cx| GroupPicker::new(board.clone(), mark_name.clone(), window, cx));
@@ -111,6 +120,9 @@ impl Card {
             IconPicker::new(board.clone(), Board::mark_target, choose, shown, window, cx)
         });
         cx.observe(&board, |_, _, cx| cx.notify()).detach();
+        cx.observe(&pictures, |_, _, cx| cx.notify()).detach();
+        let view = cx.entity_id();
+        cx.on_release(move |card: &mut Self, cx| card.pictures.update(cx, |pictures, cx| pictures.release(view, cx))).detach();
         cx.observe_global::<Look>(|card, _| card.stale.extend(card.images.clear())).detach();
         cx.observe_global::<Texts>(|card, cx| {
             card.hide = None;
@@ -118,12 +130,12 @@ impl Card {
         })
         .detach();
         cx.subscribe_in(&board, window, |card, board, event: &BoardEvent, window, cx| match event {
-            // Pin indexes may point elsewhere in a fresher copy.
+            // Pin indexes may point elsewhere in a fresher copy; the open pin stays, found by id.
             BoardEvent::Installed { .. } => {
                 card.dismiss_pickers(window, cx);
                 card.close_lightbox(window, cx);
                 (card.confirm, card.clip) = (None, None);
-                (card.near, card.hide) = (Vec::new(), None);
+                (card.near, card.hide) = (pin::nearest(board.read(cx)), None);
                 card.stale.extend(card.images.clear());
             }
             BoardEvent::Selected => {
@@ -150,6 +162,7 @@ impl Card {
             board,
             video_dir,
             media_dir,
+            pictures,
             mark_shown: None,
             kept: media::Kept::default(),
             lightbox: false,
@@ -250,8 +263,7 @@ impl Card {
         self.close_lightbox(window, cx);
         (self.clip, self.confirm) = (None, None);
         self.stale.extend(self.images.clear());
-        let kept = self.forget_kept();
-        self.stale.extend(kept);
+        self.follow_kept(None, window, cx);
         for image in self.stale.drain(..) {
             let _ = window.drop_image(image);
         }
@@ -367,7 +379,7 @@ impl Render for Card {
         let open = board.read(cx).open_mark();
         if !self.kept_follows(open) {
             let mark = open.map(|mark| (mark.id.clone(), mark.media.clone()));
-            self.follow_kept(mark, cx);
+            self.follow_kept(mark, window, cx);
         }
         for image in self.stale.drain(..) {
             let _ = window.drop_image(image);

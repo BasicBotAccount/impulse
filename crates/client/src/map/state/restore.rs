@@ -41,7 +41,7 @@ impl Saved {
 }
 
 /// What `file` lacks of `kept`, deleted.
-fn retire<T: Record>(kept: &mut [T], file: &[T]) {
+pub(super) fn retire<T: Record>(kept: &mut [T], file: &[T]) {
     let wanted: HashSet<&str> = file.iter().map(Record::id).collect();
     kept.iter_mut().filter(|record| !record.deleted() && !wanted.contains(record.id())).for_each(tombstone);
 }

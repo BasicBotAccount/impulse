@@ -66,6 +66,11 @@ impl<T: Serialize + DeserializeOwned + Default> Stored<T> {
         self.saves
     }
 
+    /// Changes are waiting for a save: a flush failed or has not come yet.
+    pub fn unsaved(&self) -> bool {
+        self.dirty
+    }
+
     /// The value to change now and save at the next `flush`.
     pub fn get_mut(&mut self) -> &mut T {
         self.dirty = true;
@@ -74,13 +79,23 @@ impl<T: Serialize + DeserializeOwned + Default> Stored<T> {
 
     /// Saves what changed since the last save, if anything; a failure is logged and the next flush tries again.
     pub fn flush(&mut self) {
-        if !self.dirty || !self.saves {
+        if !self.saves {
             return;
         }
-        match self.save(&self.value) {
-            Ok(()) => self.dirty = false,
-            Err(e) => log::warn!("{} not saved: {e:#}", self.file.display()),
+        if let Err(e) = self.try_flush() {
+            log::warn!("{} not saved: {e:#}", self.file.display());
         }
+    }
+
+    /// `flush` that tells: what changed is saved or it is an error, and a store that does not save with a change in it is one.
+    pub fn try_flush(&mut self) -> Result<()> {
+        if !self.dirty {
+            return Ok(());
+        }
+        ensure!(self.saves, "{} is not this version's: changes are not saved", self.file.display());
+        self.save(&self.value)?;
+        self.dirty = false;
+        Ok(())
     }
 
     /// Changes a copy and saves it; the value changes only when the save worked. A file this build does not save is an error.

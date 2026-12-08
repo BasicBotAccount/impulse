@@ -1,4 +1,4 @@
-//! What moves between frames: a zoom or a pin gliding to its end, the player walking.
+//! What moves between frames: a zoom or a pin gliding to its end, the map turning, the player walking.
 
 use std::{ops::RangeInclusive, time::Instant};
 
@@ -16,6 +16,8 @@ use crate::map::{CARD_WIDTH, CONTROLS, MARGIN, markers::Look};
 const CARD: f64 = (CARD_WIDTH + MARGIN) as f64;
 // Seconds the player takes to cover about two thirds of the way to a new fix: there in about 300 ms.
 const WALK: f64 = 0.1;
+// Seconds a turn takes to cover about two thirds of what is left.
+const TURN: f64 = 0.06;
 // Closer than this (a fraction of a pixel at any zoom) or this turn is there.
 const NEAR: f64 = 1e-7;
 const TILT: f64 = 1e-3;
@@ -36,6 +38,40 @@ impl Stage {
         let from = self.glide.filter(|glide| glide.to.is_none()).map_or(camera.span, |glide| glide.span);
         self.glide = Some(Glide::zoom((from * factor).clamp(*spans.start(), *spans.end()), pixel, self.size()));
         self.hover(None, cx);
+    }
+
+    /// Turns the map `by` more than where a turn on its way ends.
+    pub(super) fn turn_by(&mut self, by: f64, cx: &mut Context<Self>) {
+        if let Some(camera) = self.camera {
+            self.turn_to(self.turn.unwrap_or(camera.angle()) + by, cx);
+        }
+    }
+
+    /// Eases the map's turn to `angle`.
+    pub(super) fn turn_to(&mut self, angle: f64, cx: &mut Context<Self>) {
+        (self.turn, self.shown.hovered_region) = (Some(arc(0., angle)), None);
+        self.hover(None, cx);
+    }
+
+    /// A drag turns the map at once, `by` more.
+    pub(super) fn hand_turn(&mut self, by: f64, cx: &mut Context<Self>) {
+        if let Some(camera) = &mut self.camera {
+            (self.turn, self.shown.hovered_region) = (None, None);
+            camera.set_angle(arc(0., camera.angle() + by));
+            self.hover(None, cx);
+        }
+    }
+
+    /// The minimap turns with the player's heading when `heading_up`, else keeps north up.
+    pub(super) fn face(&mut self, heading_up: bool) {
+        let bearing = self.player.and_then(|walk| walk.bearing).map(|bearing| bearing.angle);
+        if let Some(camera) = &mut self.camera {
+            match (heading_up, bearing) {
+                (true, Some(angle)) => camera.set_angle(-angle),
+                (true, None) => {}
+                (false, _) => camera.set_angle(0.),
+            }
+        }
     }
 
     /// Glides `to` to the middle of what the card leaves of the view; `close` also zooms in near enough to tell pins
@@ -100,11 +136,20 @@ impl Stage {
         {
             self.glide = None;
         }
+        if let (Some(to), Some(camera)) = (self.turn, &mut self.camera) {
+            let left = arc(camera.angle(), to);
+            if left.abs() < TILT {
+                camera.set_angle(to);
+                self.turn = None;
+            } else {
+                camera.set_angle(camera.angle() + left * (1. - (-seconds / TURN).exp()));
+            }
+        }
         let walked = self.walk(player, seconds);
         if self.follow {
             self.center_on_player();
         }
-        self.clock = (self.glide.is_some() || !walked).then_some(now);
+        self.clock = (self.glide.is_some() || self.turn.is_some() || !walked).then_some(now);
         if self.clock.is_some() {
             window.request_animation_frame();
         }

@@ -47,6 +47,8 @@ jobs:
         run: cargo test --quiet -p checks -p updater
 
       - name: Build
+        env:
+          IMPULSE_GOOGLE_CLIENT_SECRET: ${{ secrets.IMPULSE_GOOGLE_CLIENT_SECRET }}
         run: cargo build --release
 
       - name: Publish
@@ -57,10 +59,10 @@ jobs:
           $tag = $env:GITHUB_REF_NAME
           $flags = @('--latest')
           if ($tag.Contains('-')) { $flags = @('--prerelease', '--latest=false') }
-          # The zip is the shorter download; Impulse.exe stays for builds up to 0.8.1, which look only for it.
+          # The zip alone: builds up to 0.8.1 look only for Impulse.exe and update through 0.9.0, the last release with it.
           Compress-Archive -Path target/release/Impulse.exe -DestinationPath target/release/Impulse.zip -CompressionLevel Optimal
           # gh uploads assets to a draft before publishing the immutable release.
-          gh release create $tag target/release/Impulse.exe target/release/Impulse.zip --verify-tag --title $tag --notes-file release-notes.md @flags
+          gh release create $tag target/release/Impulse.zip --verify-tag --title $tag --notes-file release-notes.md @flags
 
   # A release made with GITHUB_TOKEN triggers no other workflow, so the Discord post lives here.
   discord:

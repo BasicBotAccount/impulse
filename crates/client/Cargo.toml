@@ -16,6 +16,8 @@ model.workspace = true
 
 anyhow.workspace = true
 blocking.workspace = true
+# Sync's bundle of maps.
+flate2.workspace = true
 futures.workspace = true
 getrandom.workspace = true
 image = { workspace = true, features = ["jpeg"] }

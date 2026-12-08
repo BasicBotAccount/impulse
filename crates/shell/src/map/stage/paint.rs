@@ -1,21 +1,16 @@
 //! Painting the map: tiles, regions, labels, pins, the user's own, what the packs change while compared, the player.
 
-use std::{ops::RangeInclusive, rc::Rc, sync::Arc, time::Instant};
+use std::{ops::RangeInclusive, rc::Rc};
 
-use anyhow::Context as _;
-use blocking::unblock;
-use client::{
-    map::{
-        heading::Bearing,
-        state::{Face, Saved},
-    },
-    media::{self, Fetched},
+use client::map::{
+    heading::Bearing,
+    player::Shape,
+    state::{Face, Saved, View},
 };
 use gpui_kit::{
-    App, BorderStyle, Bounds, ContentMask, Context, Corners, DispatchPhase, Hitbox, Hsla, MouseMoveEvent, MouseUpEvent, PathBuilder,
-    Pixels, RenderImage, TransformationMatrix, Window, point, px, quad, radians, rgb, size,
+    App, BorderStyle, Bounds, ContentMask, Context, DispatchPhase, Hitbox, Hsla, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels,
+    TransformationMatrix, Window, point, px, quad, radians, rgb, size,
 };
-use image::{DynamicImage, Frame, RgbaImage};
 use model::{Map, Point, Tiles};
 
 use super::{
@@ -24,18 +19,15 @@ use super::{
     label::{LabelStyle, text},
     marks::drawn_at,
     pins::{self, GROUP_RADIUS},
-    tiles::{BACKDROP, Key, STAND_INS},
+    route::Routing,
 };
 use crate::{
     Load,
     map::{
-        board::{Changed, Marks},
+        board::{Changed, Marks, Pinned, Place},
         markers::{Look, Marker, SIZE, ink},
     },
-    ui::{
-        art::{self, Router},
-        assets::Icon,
-    },
+    ui::assets::Icon,
 };
 
 const PLAYER: f32 = 34.;
@@ -49,8 +41,6 @@ const REGION_LINE: f32 = 0.7;
 const RING: (f32, f32) = (1.5, 0.7);
 // Place names come at each map's own sizes, kept readable: off the type scale.
 const LABEL_SIZES: (f32, f32) = (11., 18.);
-// A tile, or a map that is one picture, is held whole in memory and in the atlas: at most this many texels across.
-const TILE_SIDE: u32 = 4096;
 
 /// What a frame paints from the board, copied out of it: painting text needs the app, not a borrow of the board.
 struct Shot<'a> {
@@ -62,6 +52,7 @@ struct Shot<'a> {
     look: &'a PaintLook,
     // What the packs change, while WITH PACKS.
     changed: Option<Rc<Changed>>,
+    route: Option<Routing>,
 }
 
 impl Stage {
@@ -74,26 +65,9 @@ impl Stage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (player, shot) = {
-            let board = self.board.read(cx);
-            let Load::Ready(map) = &board.map else { return };
-            let player =
-                board.player.zip(map.frame.as_ref()).map(|(position, frame)| Walk { at: frame.to_map(position), bearing: board.bearing });
-            (
-                player,
-                Shot {
-                    map: map.clone(),
-                    saved: board.saved.clone(),
-                    marks: board.marks(map),
-                    selected: board.selected,
-                    mark: board.mark.clone(),
-                    look: paint_look,
-                    changed: board.changed.clone(),
-                },
-            )
-        };
-        let (map, saved, selected) = (shot.map.clone(), &shot.saved, shot.selected);
-        let prefs = saved.view();
+        let Some((player, shot)) = self.shot(paint_look, cx) else { return };
+        let map = shot.map.clone();
+        let prefs = shot.saved.view();
         let (set, pyramid) = prefs.tile_set_of(&map);
         let pyramid = &pyramid.tiles;
         // Another tile set: its own tiles and levels.
@@ -115,154 +89,202 @@ impl Stage {
         if let Some((to, close)) = self.brought.take() {
             self.bring(to, close, pyramid);
         }
-        let mini = self.live.as_ref().map(|live| live.read(cx).span(pyramid.max_zoom, self.tile));
+        let (mini, heading_up) = self
+            .live
+            .as_ref()
+            .map(|live| live.read(cx))
+            .map_or((None, None), |live| (Some(live.span(pyramid.max_zoom, self.tile)), Some(live.heading_up())));
         // Within this set's levels: a view kept from another set may lie outside them.
         if let Some(camera) = &mut self.camera {
             camera.span = mini.unwrap_or(camera.span).clamp(*spans.start(), *spans.end());
         }
         self.animate(&spans, player, window);
+        if let Some(heading_up) = heading_up {
+            self.face(heading_up);
+        }
         if let (Some(within), Some(camera)) = (pyramid.bounds, &mut self.camera) {
             camera.keep_in(within, area);
         }
         let Some(camera) = self.camera else { return };
         // Tiles load where a zoom ends and a followed player's last fix is: the views passed would only take loads.
         let end = self.rest(camera, player.filter(|_| self.follow).map(|player| player.at), pyramid);
-
-        // On the window, not the element: a drag goes on outside the map. The minimap only zooms.
-        let view = cx.entity();
+        // The minimap only zooms.
         if mini.is_none() {
-            window.on_mouse_event({
-                let view = view.clone();
-                move |event: &MouseMoveEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Bubble {
-                        let over = hitbox.is_hovered(window);
-                        view.update(cx, |stage, cx| stage.moved(event, over, cx));
-                    }
-                }
-            });
-            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
-                if phase == DispatchPhase::Bubble {
-                    view.update(cx, |stage, cx| stage.released(event, cx));
-                }
-            });
+            self.follow_mouse(hitbox, window, cx);
         }
 
-        let place = |(x, y): Pixel| bounds.origin + point(px(x as f32), px(y as f32));
-        let disc = |center: gpui_kit::Point<Pixels>, side: f32| {
-            Bounds::new(center - point(px(side / 2.), px(side / 2.)), size(px(side), px(side)))
-        };
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             self.paint_tiles(pyramid, &camera, &end, window, cx);
-
             let zoom = (camera.span / self.tile).log2() as f32;
-            let shows = |(low, high): (f32, f32)| (low..=high).contains(&zoom);
-            let regions =
-                map.regions.iter().zip(&self.shown.regions).enumerate().filter(|(_, (region, _))| {
-                    prefs.look.regions && shows(region.zoom) && !prefs.filters.hidden_regions.contains(&region.id)
-                });
-            for (index, (region, extents)) in regions {
-                // A miter (lyon's limit is 4) reaches up to twice the stroke's width past a corner.
-                let (hovered, pad) = (self.shown.hovered_region == Some(index), f64::from(region.thickness) * 2.);
-                // An outline is tessellated anew each frame: none for a ring off the view.
-                for (ring, extent) in region.outlines.iter().zip(extents) {
-                    let Some((low, high)) = *extent else { continue };
-                    let ((left, top), (right, bottom)) = (camera.to_view(low, area), camera.to_view(high, area));
-                    if right < -pad || bottom < -pad || left > area.0 + pad || top > area.1 + pad {
-                        continue;
-                    }
-                    self.corners.clear();
-                    self.corners.extend(ring.iter().map(|at| place(camera.to_view(*at, area))));
-                    if hovered && let Some(fill) = path(&self.corners, PathBuilder::fill()) {
-                        window.paint_path(fill, Hsla { a: REGION_FILL, ..rgb(region.color).into() });
-                    }
-                    if let Some(outline) = path(&self.corners, PathBuilder::stroke(px(region.thickness))) {
-                        window.paint_path(outline, Hsla { a: if hovered { 1. } else { REGION_LINE }, ..rgb(region.color).into() });
-                    }
+            if prefs.look.regions {
+                self.paint_regions(&map, prefs, &camera, zoom, window);
+            }
+            // The minimap of a tracked pin shows it alone.
+            if !(self.live.is_some() && shot.route.is_some()) {
+                let markers = self.markers(&map, &camera, cx);
+                self.paint_pins(&shot, &markers, &camera, window, cx);
+                let (open, moving) = (shot.mark.as_deref(), self.moving(&camera));
+                self.paint_marks(&shot.marks, open, moving.as_ref(), &camera, paint_look.palette, window, cx);
+                if let Some(changed) = &shot.changed {
+                    self.paint_changes(&map, changed, &shot.marks, (open, moving.as_ref()), &camera, paint_look, window, cx);
                 }
+                let pins = markers
+                    .iter()
+                    .filter(|marker| marker.count == 1)
+                    .filter_map(|marker| Some((marker.at, map.pins[marker.pin].position?)));
+                let marks = shot.marks.order(open).filter_map(|mark| Some((drawn_at(mark, moving.as_ref()), mark.position?)));
+                self.paint_rises(&map, pins.chain(marks), &camera, paint_look, window, cx);
             }
-
-            let markers = self.markers(&map, &camera, cx);
-            let off = |(x, y): (f64, f64)| x < -SIZE.0 || y < -GROUP_RADIUS || x > area.0 + SIZE.0 || y > area.1 + SIZE.1;
-            for marker in markers.iter() {
-                let (x, y) = camera.to_view(marker.at, area);
-                if off((x, y)) {
-                    continue;
-                }
-                if marker.count > 1 {
-                    let color = map.categories[map.pins[marker.pin].group.0].color;
-                    let (center, side) = (place((x, y)), GROUP_RADIUS as f32 * 2.);
-                    let mark_ink: Hsla = rgb(ink(color, paint_look.palette)).into();
-                    let ring = Hsla { a: RING.1, ..mark_ink };
-                    window.paint_quad(quad(disc(center, side), px(side / 2.), rgb(color), px(RING.0), ring, BorderStyle::default()));
-                    let count = self.shown.counts.entry(marker.count).or_insert_with(|| marker.count.to_string().into()).clone();
-                    text(
-                        count,
-                        center,
-                        LabelStyle { height: paint_look.count_size, color: mark_ink, shadow: false },
-                        paint_look,
-                        window,
-                        cx,
-                    );
-                } else if self.look(marker.pin, selected) == Look::Plain {
-                    self.paint_marker(&shot, marker.pin, (x, y), window, cx);
-                }
+            if let Some(route) = &shot.route {
+                self.paint_route(route, &camera, paint_look, window, cx);
+                self.paint_target(&shot, route, &camera, window, cx);
             }
-            // The hovered pin over the rest, again by iterating: nothing is collected per frame.
-            for marker in markers.iter().filter(|marker| marker.count == 1) {
-                let at = camera.to_view(marker.at, area);
-                if !off(at) && self.look(marker.pin, selected) == Look::Hovered {
-                    self.paint_marker(&shot, marker.pin, at, window, cx);
-                }
-            }
-            // The selected pin shows even when a filter or a group hides it, and over the rest.
-            if let Some(pin) = selected {
-                let tip = camera.to_view(map.pins[pin].at, area);
-                self.paint_marker(&shot, pin, tip, window, cx);
-            }
-            let (open, moving) = (shot.mark.as_deref(), self.moving(&camera));
-            self.paint_marks(&shot.marks, open, moving.as_ref(), &camera, paint_look.palette, window, cx);
-            if let Some(changed) = &shot.changed {
-                self.paint_changes(&map, changed, &shot.marks, (open, moving.as_ref()), &camera, paint_look, window, cx);
-            }
-            let pins =
-                markers.iter().filter(|marker| marker.count == 1).filter_map(|marker| Some((marker.at, map.pins[marker.pin].position?)));
-            let marks = shot.marks.order(open).filter_map(|mark| Some((drawn_at(mark, moving.as_ref()), mark.position?)));
-            self.paint_rises(&map, pins.chain(marks), &camera, paint_look, window, cx);
-
             // Over the pins, as place names are on a map.
-            for (label, line) in map.labels.iter().zip(&self.shown.labels).filter(|(label, _)| prefs.look.labels && shows(label.zoom)) {
-                let at = place(camera.to_view(label.at, area));
-                text(
-                    line.clone(),
-                    at,
-                    LabelStyle { height: px(label.size.clamp(LABEL_SIZES.0, LABEL_SIZES.1)), color: rgb(label.color).into(), shadow: true },
-                    paint_look,
-                    window,
-                    cx,
-                );
+            if prefs.look.labels {
+                self.paint_labels(&map, &camera, zoom, paint_look, window, cx);
             }
+            self.paint_player(&camera, paint_look, window, cx);
+        });
+    }
 
-            if let Some(Walk { at, bearing }) = self.player {
-                let (center, scale) = (place(camera.to_view(at, area)), window.scale_factor());
-                if let Some(Bearing { angle, fresh }) = bearing {
-                    // About the player, in device pixels; the icon points up.
-                    let turn = TransformationMatrix::unit()
-                        .translate(center.scale(scale))
-                        .rotate(radians(angle as f32))
-                        .translate(center.scale(-scale));
-                    let color = Hsla { a: if fresh { 1. } else { STALE }, ..paint_look.accent };
-                    let _ = window.paint_svg(disc(center, CONE), Icon::Heading.path().into(), None, turn, color, cx);
+    /// What this frame paints, copied out of the board, and where the player is; none before the map is in.
+    fn shot<'a>(&mut self, look: &'a PaintLook, cx: &App) -> Option<(Option<Walk>, Shot<'a>)> {
+        let board = self.board.read(cx);
+        let Load::Ready(map) = &board.map else { return None };
+        let player =
+            board.player.zip(map.frame.as_ref()).map(|(position, frame)| Walk { at: frame.to_map(position), bearing: board.bearing });
+        let (selected, mark) = match self.live {
+            Some(_) => self.nearby(map, cx),
+            None => (board.selected, board.mark.clone()),
+        };
+        let shot = Shot {
+            map: map.clone(),
+            saved: board.saved.clone(),
+            marks: board.marks(map),
+            selected,
+            mark,
+            look,
+            changed: board.changed.clone(),
+            route: board.routed().map(|to| Routing {
+                distance: board.course(&to).map(|course| course.distance),
+                at: to.at,
+                place: to.place,
+            }),
+        };
+        Some((player, shot))
+    }
+
+    /// A drag and its release are heard on the window, not the element: a drag goes on outside the map.
+    fn follow_mouse(&self, hitbox: Hitbox, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.entity();
+        window.on_mouse_event({
+            let view = view.clone();
+            move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble {
+                    let over = hitbox.is_hovered(window);
+                    view.update(cx, |stage, cx| stage.moved(event, over, cx));
                 }
-                let _ = window.paint_svg(
-                    disc(center, PLAYER),
-                    Icon::Player.path().into(),
-                    None,
-                    TransformationMatrix::unit(),
-                    paint_look.accent,
-                    cx,
-                );
             }
         });
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+            if phase == DispatchPhase::Bubble {
+                view.update(cx, |stage, cx| stage.released(event, cx));
+            }
+        });
+    }
+
+    /// The regions shown at `zoom` and not hidden: outlined, the hovered one filled too.
+    fn paint_regions(&mut self, map: &Map, view: &View, camera: &Camera, zoom: f32, window: &mut Window) {
+        let (origin, area) = (self.bounds.origin, self.size());
+        let regions = map.regions.iter().zip(&self.shown.regions).enumerate();
+        let shown = |region: &model::Region| shows(region.zoom, zoom) && !view.filters.hidden_regions.contains(&region.id);
+        for (index, (region, extents)) in regions.filter(|(_, (region, _))| shown(region)) {
+            // A miter (lyon's limit is 4) reaches up to twice the stroke's width past a corner.
+            let (hovered, pad) = (self.shown.hovered_region == Some(index), f64::from(region.thickness) * 2.);
+            // An outline is tessellated anew each frame: none for a ring off the view.
+            for (ring, extent) in region.outlines.iter().zip(extents) {
+                let Some((low, high)) = *extent else { continue };
+                let ((left, top), (right, bottom)) = camera.view_box(low, high, area);
+                if right < -pad || bottom < -pad || left > area.0 + pad || top > area.1 + pad {
+                    continue;
+                }
+                self.corners.clear();
+                self.corners.extend(ring.iter().map(|at| place(origin, camera.to_view(*at, area))));
+                if hovered && let Some(fill) = path(&self.corners, PathBuilder::fill()) {
+                    window.paint_path(fill, Hsla { a: REGION_FILL, ..rgb(region.color).into() });
+                }
+                if let Some(outline) = path(&self.corners, PathBuilder::stroke(px(region.thickness))) {
+                    window.paint_path(outline, Hsla { a: if hovered { 1. } else { REGION_LINE }, ..rgb(region.color).into() });
+                }
+            }
+        }
+    }
+
+    /// The map's pins on the view, and their groups with a count; the hovered pin over the rest, and over all the selected
+    /// one, which shows even when a filter or a group hides it.
+    fn paint_pins(&mut self, shot: &Shot, markers: &[pins::Marker], camera: &Camera, window: &mut Window, cx: &mut App) {
+        let (origin, area, map, look) = (self.bounds.origin, self.size(), &shot.map, shot.look);
+        let off = |(x, y): (f64, f64)| x < -SIZE.0 || y < -GROUP_RADIUS || x > area.0 + SIZE.0 || y > area.1 + SIZE.1;
+        for marker in markers {
+            let (x, y) = camera.to_view(marker.at, area);
+            if off((x, y)) {
+                continue;
+            }
+            if marker.count > 1 {
+                let color = map.categories[map.pins[marker.pin].group.0].color;
+                let (center, side) = (place(origin, (x, y)), GROUP_RADIUS as f32 * 2.);
+                let mark_ink: Hsla = rgb(ink(color, look.palette)).into();
+                let ring = Hsla { a: RING.1, ..mark_ink };
+                window.paint_quad(quad(disc(center, side), px(side / 2.), rgb(color), px(RING.0), ring, BorderStyle::default()));
+                let count = self.shown.counts.entry(marker.count).or_insert_with(|| marker.count.to_string().into()).clone();
+                text(count, center, LabelStyle { height: look.count_size, color: mark_ink, shadow: false }, look, window, cx);
+            } else if self.look(marker.pin, shot.selected) == Look::Plain {
+                self.paint_marker(shot, marker.pin, (x, y), window, cx);
+            }
+        }
+        // The hovered pin over the rest, again by iterating: nothing is collected per frame.
+        for marker in markers.iter().filter(|marker| marker.count == 1) {
+            let at = camera.to_view(marker.at, area);
+            if !off(at) && self.look(marker.pin, shot.selected) == Look::Hovered {
+                self.paint_marker(shot, marker.pin, at, window, cx);
+            }
+        }
+        // The selected pin shows even when a filter or a group hides it, and over the rest.
+        if let Some(pin) = shot.selected {
+            let tip = camera.to_view(map.pins[pin].at, area);
+            self.paint_marker(shot, pin, tip, window, cx);
+        }
+    }
+
+    /// The map's place names shown at `zoom`.
+    fn paint_labels(&self, map: &Map, camera: &Camera, zoom: f32, look: &PaintLook, window: &mut Window, cx: &mut App) {
+        let (origin, area) = (self.bounds.origin, self.size());
+        for (label, line) in map.labels.iter().zip(&self.shown.labels).filter(|(label, _)| shows(label.zoom, zoom)) {
+            let style =
+                LabelStyle { height: px(label.size.clamp(LABEL_SIZES.0, LABEL_SIZES.1)), color: rgb(label.color).into(), shadow: true };
+            text(line.clone(), place(origin, camera.to_view(label.at, area)), style, look, window, cx);
+        }
+    }
+
+    /// The player's marker, and the way they head where the marker has a cone.
+    fn paint_player(&self, camera: &Camera, look: &PaintLook, window: &mut Window, cx: &App) {
+        let Some(Walk { at, bearing }) = self.player else { return };
+        let (center, scale) = (place(self.bounds.origin, camera.to_view(at, self.size())), window.scale_factor());
+        let (marker, color) = look.player;
+        // On the view, the way the player heads; the icons point up.
+        let heading = bearing.map(|Bearing { angle, fresh }| ((angle + camera.angle()) as f32, fresh));
+        let turn = |angle: f32| turned_about(center, scale, angle);
+        if let (Some(length), Some((angle, fresh))) = (marker.cone.length(), heading) {
+            let color = Hsla { a: if fresh { 1. } else { STALE }, ..color };
+            let cone = disc(center, CONE * marker.size.scale() * length);
+            let _ = window.paint_svg(cone, Icon::Heading.path().into(), None, turn(angle), color, cx);
+        }
+        let (icon, angle) = match marker.shape {
+            Shape::Crosshair => (Icon::Player, 0.),
+            Shape::Arrow => (Icon::PlayerArrow, heading.map_or(0., |(angle, _)| angle)),
+            Shape::Dot => (Icon::PlayerDot, 0.),
+        };
+        let _ = window.paint_svg(disc(center, PLAYER * marker.size.scale()), icon.path().into(), None, turn(angle), color, cx);
     }
 
     pub(super) fn markers(&mut self, map: &Map, camera: &Camera, cx: &App) -> Rc<Vec<pins::Marker>> {
@@ -282,135 +304,75 @@ impl Stage {
         markers
     }
 
+    /// The minimap draws the Nearby toast's pin as a selected one: its index, or the user's pin's id.
+    fn nearby(&mut self, map: &Map, cx: &App) -> (Option<usize>, Option<Rc<str>>) {
+        let Some(live) = &self.live else { return (None, None) };
+        match live.read(cx).accented(cx) {
+            Some(pin @ Pinned::Map(id)) => {
+                if self.shown.nearby.as_ref().is_none_or(|(held, _)| held != id) {
+                    self.shown.nearby = Some((id.clone(), pin.index(map)));
+                }
+                (self.shown.nearby.as_ref().and_then(|(_, at)| *at), None)
+            }
+            Some(Pinned::Mine(id)) => (None, Some(id.clone())),
+            None => (None, None),
+        }
+    }
+
     fn paint_marker(&mut self, shot: &Shot, index: usize, tip: Pixel, window: &mut Window, cx: &App) {
+        let look = self.look(index, shot.selected);
+        self.paint_marker_as(shot, index, tip, look, window, cx);
+    }
+
+    fn paint_marker_as(&mut self, shot: &Shot, index: usize, tip: Pixel, look: Look, window: &mut Window, cx: &App) {
         let pin = &shot.map.pins[index];
-        let (look, found) = (self.look(index, shot.selected), shot.saved.found(&pin.id));
+        let found = shot.saved.found(&pin.id);
         let fill = shot.map.categories[pin.group.0].color;
         let marker = Marker { fill, look, found, level: pin.level };
         self.paint_grouped(marker, Some(&Face::Map(pin.group)), tip, shot.look.palette, window, cx);
     }
 
-    /// Draws `camera`'s tiles and loads `end`'s, the view it is on its way to.
-    fn paint_tiles(&mut self, pyramid: &Tiles, camera: &Camera, end: &Camera, window: &mut Window, cx: &mut Context<Self>) {
-        let (area, origin) = (self.size(), self.bounds.origin);
-        let level = camera.level(self.tile, &(pyramid.min_zoom..=pyramid.max_zoom));
-        let (columns, rows) = camera.tiles(level, area);
-        let rect = |[left, top, right, bottom]: [f64; 4]| {
-            let corner = |x: f64, y: f64| origin + point(px(x as f32), px(y as f32));
-            Bounds::from_corners(corner(left, top), corner(right, bottom))
-        };
-        for row in rows {
-            for column in columns.clone().filter(|column| pyramid.covers(level, *column, row)) {
-                let place = rect(camera.tile(level, column, row, area));
-                // A stand-in paints only its share of the tile: an ancestor's part scaled up, a descendant whole.
-                self.tiles.draw((level, column, row), |(from, column, row), image| {
-                    let whole = rect(camera.tile(from, column, row, area));
-                    let part = place.intersect(&whole);
-                    // Out to the padded image's edge, so `part` maps onto the real texels.
-                    let texels = image.size(0).width.0.saturating_sub(2).max(1);
-                    let whole = whole.dilate(whole.size.width / texels as f32);
-                    let _ = window.paint_image(part, whole, Corners::default(), image, 0, false);
-                });
+    /// The tracked pin as a selected one, over the rest: it shows where a filter or a group hides it too.
+    fn paint_target(&mut self, shot: &Shot, route: &Routing, camera: &Camera, window: &mut Window, cx: &App) {
+        let tip = camera.to_view(route.at, self.size());
+        match &route.place {
+            Place::Map(index) => self.paint_marker_as(shot, *index, tip, Look::Selected, window, cx),
+            Place::Mine(id) => {
+                let Some(mark) = shot.saved.pin(id) else { return };
+                let (marks, found) = (&shot.marks, shot.saved.found_mine(mark));
+                let marker = Marker { fill: marks.layers.color_of(mark), look: Look::Selected, found, level: None };
+                self.paint_grouped(marker, marks.layers.face_of(mark), tip, shot.look.palette, window, cx);
             }
         }
-        self.load_view(pyramid, end, cx);
     }
-
-    /// Asks for what `camera` shows: its backdrop first, then its own tiles from the middle out. With every load
-    /// taken it only keeps what is loaded.
-    fn load_view(&mut self, pyramid: &Tiles, camera: &Camera, cx: &mut Context<Self>) {
-        let (area, now, free) = (self.size(), Instant::now(), !self.tiles.busy());
-        let level = camera.level(self.tile, &(pyramid.min_zoom..=pyramid.max_zoom));
-        let backdrop = level.saturating_sub(BACKDROP).max(pyramid.min_zoom);
-        // No higher than the view's own stand-ins reach: a backdrop's ancestor above them would never show.
-        let lowest = level.saturating_sub(STAND_INS).max(pyramid.min_zoom);
-        let mut wanted = std::mem::take(&mut self.wanted);
-        for level in std::iter::once(backdrop).chain((level > backdrop).then_some(level)) {
-            let (columns, rows) = camera.tiles(level, area);
-            let middle = ((columns.start() + columns.end()) / 2, (rows.start() + rows.end()) / 2);
-            for row in rows {
-                for column in columns.clone().filter(|column| pyramid.covers(level, *column, row)) {
-                    if let Some(load) = self.tiles.need((level, column, row), lowest, now)
-                        && free
-                    {
-                        let distance = column.abs_diff(middle.0).pow(2) + row.abs_diff(middle.1).pow(2);
-                        wanted.push((level != backdrop, distance, load));
-                    }
-                }
-            }
-        }
-        wanted.sort_unstable_by_key(|(view, distance, _)| (*view, *distance));
-        for (.., key) in wanted.drain(..) {
-            if self.tiles.claim(key, now) {
-                self.load_tile(pyramid, key, cx);
-            }
-        }
-        self.wanted = wanted;
-    }
-
-    fn load_tile(&self, pyramid: &Tiles, key: Key, cx: &mut Context<Self>) {
-        let (url, cache, epoch) = (pyramid.url(key.0, key.1, key.2), self.tile_dir.clone(), self.epoch);
-        let registry = Router::registry(cx);
-        cx.spawn(async move |stage, cx| {
-            // Bytes that are no tile count as one the server lacks.
-            let fetched = unblock(move || {
-                media::tile(&cache, &url, &registry).and_then(|bytes| match decode(&bytes) {
-                    Ok(image) => Fetched::Ready(image),
-                    Err(e) => {
-                        log::debug!("tile {}: {e:#}", media::safe_url(&url));
-                        Fetched::Absent
-                    }
-                })
-            })
-            .await;
-            stage
-                .update(cx, |stage, cx| {
-                    if stage.epoch == epoch {
-                        stage.tiles.loaded(key, fetched, Instant::now());
-                        cx.notify();
-                    }
-                })
-                .ok();
-        })
-        .detach();
-    }
-}
-
-/// A tile in the atlas's BGRA with its edge texels repeated around it: the atlas has no gaps and filters across an
-/// image's border, which shows as seams. One not square, as a map that is one picture may be, is made square with
-/// clear texels right and below.
-fn decode(bytes: &[u8]) -> anyhow::Result<Arc<RenderImage>> {
-    // Most tiles are lossy RGB: read as decoded, without an RGBA copy first.
-    let ((width, height), texels, depth) = match art::picture(bytes, TILE_SIDE)? {
-        DynamicImage::ImageRgb8(tile) => (tile.dimensions(), tile.into_raw(), 3),
-        tile => {
-            let tile = tile.into_rgba8();
-            (tile.dimensions(), tile.into_raw(), 4)
-        }
-    };
-    let (columns, rows) = (width as usize, height as usize);
-    let side = columns.max(rows);
-    let mut padded = Vec::with_capacity((side + 2) * (side + 2) * 4);
-    for y in (0..side + 2).map(|y| y.saturating_sub(1).min(side - 1)) {
-        for x in (0..side + 2).map(|x| x.saturating_sub(1).min(side - 1)) {
-            if x >= columns || y >= rows {
-                padded.extend_from_slice(&[0; 4]);
-                continue;
-            }
-            let texel = &texels[(y * columns + x) * depth..][..depth];
-            padded.extend_from_slice(&[texel[2], texel[1], texel[0], texel.get(3).copied().unwrap_or(u8::MAX)]);
-        }
-    }
-    let padded = RgbaImage::from_raw(side as u32 + 2, side as u32 + 2, padded).context("tile size")?;
-    Ok(Arc::new(RenderImage::new([Frame::new(padded)])))
 }
 
 /// What the tiles cover, else the pins, whole with room around them; the middle of the plane for a map without either.
 fn home(map: &Map, pyramid: &Tiles, area: Pixel, spans: &RangeInclusive<f64>) -> Camera {
     match pyramid.bounds.map(|[low, high]| (low, high)).or_else(|| extent(map.pins.iter().map(|pin| pin.at))) {
         Some((low, high)) => Camera::fit(low, high, (area.0 * 0.9, area.1 * 0.9), spans),
-        None => Camera { center: Point { x: 0.5, y: 0.5 }, span: spans.start() * 2. },
+        None => Camera::new(Point { x: 0.5, y: 0.5 }, spans.start() * 2., 0.),
     }
+}
+
+/// A clockwise turn by `angle` about `center`, in device pixels, as GPUI takes a sprite's.
+pub(super) fn turned_about(center: gpui_kit::Point<Pixels>, scale: f32, angle: f32) -> TransformationMatrix {
+    TransformationMatrix::unit().translate(center.scale(scale)).rotate(radians(angle)).translate(center.scale(-scale))
+}
+
+/// A view pixel as a window point, the stage at `origin`.
+fn place(origin: gpui_kit::Point<Pixels>, (x, y): Pixel) -> gpui_kit::Point<Pixels> {
+    origin + point(px(x as f32), px(y as f32))
+}
+
+/// A square of `side` about `center`.
+fn disc(center: gpui_kit::Point<Pixels>, side: f32) -> Bounds<Pixels> {
+    Bounds::new(center - point(px(side / 2.), px(side / 2.)), size(px(side), px(side)))
+}
+
+/// Whether what shows between the zooms `low` and `high` shows at `zoom`.
+fn shows((low, high): (f32, f32), zoom: f32) -> bool {
+    (low..=high).contains(&zoom)
 }
 
 fn path(corners: &[gpui_kit::Point<Pixels>], mut builder: PathBuilder) -> Option<gpui_kit::Path> {
@@ -419,41 +381,4 @@ fn path(corners: &[gpui_kit::Point<Pixels>], mut builder: PathBuilder) -> Option
     rest.iter().for_each(|corner| builder.line_to(*corner));
     builder.close();
     builder.build().ok()
-}
-
-#[cfg(test)]
-mod tests {
-    use image::{
-        ExtendedColorType, ImageEncoder,
-        codecs::{jpeg::JpegEncoder, png::PngEncoder, webp::WebPEncoder},
-    };
-
-    #[test]
-    fn a_tile_is_padded_with_its_edges_in_bgra_and_made_square() {
-        // Red, then green: without alpha, and with the green half transparent.
-        for (texels, color, alpha) in [
-            (vec![255, 0, 0, 0, 255, 0], ExtendedColorType::Rgb8, 255),
-            (vec![255, 0, 0, 255, 0, 255, 0, 128], ExtendedColorType::Rgba8, 128),
-        ] {
-            let mut webp = Vec::new();
-            WebPEncoder::new_lossless(&mut webp).encode(&texels, 2, 1, color).unwrap();
-            let tile = super::decode(&webp).unwrap();
-            assert_eq!((tile.size(0).width.0, tile.size(0).height.0), (4, 4));
-            let row = [0, 0, 255, 255, 0, 0, 255, 255, 0, 255, 0, alpha, 0, 255, 0, alpha];
-            assert_eq!(tile.as_bytes(0).unwrap(), [row.repeat(2), [0; 32].to_vec()].concat());
-        }
-    }
-
-    #[test]
-    fn tiles_are_webp_png_or_jpeg_by_their_first_bytes() {
-        let gray = [128u8; 4 * 4 * 3];
-        let (mut png, mut jpeg) = (Vec::new(), Vec::new());
-        PngEncoder::new(&mut png).write_image(&gray, 4, 4, ExtendedColorType::Rgb8).unwrap();
-        JpegEncoder::new(&mut jpeg).write_image(&gray, 4, 4, ExtendedColorType::Rgb8).unwrap();
-        for bytes in [png, jpeg] {
-            assert_eq!(super::decode(&bytes).unwrap().size(0).width.0, 6);
-        }
-        assert!(super::decode(b"GIF89a\x01\x00\x01\x00").is_err());
-        assert!(super::decode(b"<html>403</html>").is_err());
-    }
 }

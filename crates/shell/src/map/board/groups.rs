@@ -99,7 +99,7 @@ impl Board {
     /// After a change of the groups or their pins.
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.recount();
-        self.save();
+        self.save(cx);
         cx.emit(BoardEvent::Filtered);
         cx.notify();
     }

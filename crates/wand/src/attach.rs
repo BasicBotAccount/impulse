@@ -78,6 +78,8 @@ impl model::Session for Attached {
 /// `trainerlib` is the directory of Wand's service and plugin DLLs. Every DLL is checked before
 /// it enters the game. Dropping the returned session ends it; `stop` is the clean way.
 pub async fn attach(server: &Server, trainerlib: &Path, game: Game<'_>) -> Result<(Attached, Receiver<Event>)> {
+    let Game { process, version, activate, .. } = &game;
+    log::debug!("attach: {} (pid {}), game version {version}, activate.flags {}", process.path.display(), process.pid, activate.0);
     let (service, plugin, trainer, host) = {
         let (trainerlib, trainer, process) = (trainerlib.to_owned(), game.trainer.to_owned(), game.process.clone());
         let (hash, external) = (game.trainer_hash.to_owned(), game.activate.external_host());

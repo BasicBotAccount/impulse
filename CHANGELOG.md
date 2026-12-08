@@ -3,6 +3,48 @@
 This file is the source of truth for release notes: the release workflow publishes the newest section and the app shows it.
 The newest entry must match the version in `Cargo.toml`. A `-pre` build reads the section of its version. What is not released yet waits in `Unreleased` on top.
 
+## [0.10.0] - 2026-12-08
+
+### Google Drive sync
+
+- The new SYNC tab in Settings keeps your maps the same on every PC where you use Impulse. CONNECT GOOGLE DRIVE signs you in with Google once; from then on your found pins, your own pins, groups and icons, and the pictures and clips on your pins sync through a hidden folder of Impulse's own in your Drive. Impulse can't see your other files. Views, packs, hotkeys and settings stay on each PC.
+- A sync runs at start, a little after you change something, every few minutes and on SYNC NOW. With SYNC AUTOMATICALLY off, only SYNC NOW runs one. When two PCs changed the same pin, the newer change wins, and nothing is asked.
+- The tab shows what a sync is doing, when the last one ended and how much Impulse keeps in Drive out of your storage. PICTURES AND CLIPS turns off on its own. Offline, signed out or with Drive full, the tab says so, and your changes wait on this PC.
+- Pictures and clips that no pin uses any more leave your Drive a day later.
+- A chip beside the map's readout shows the sync's state and opens the tab, and Resources shows what is in Google Drive.
+- DISCONNECT signs Impulse out of Google; what was synced stays on this PC. The privacy policy is at impulse.kitbyte.dev and linked from the tab.
+
+### Maps
+
+- The map turns: Q and E by 15°, or drag with Ctrl or the mouse wheel held. N or a click on the compass puts north up again. Each map keeps its angle.
+- PLAYER in LAYERS styles your marker on every map and the minimap: its color, size, shape (a crosshair, a dot, or an arrow that turns with you) and a heading cone.
+- TRACK THIS PIN (R) on a pin's card draws the way to it and shows how far it is and in which direction while the game runs. Once you find it, tracking moves on to the nearest unfound pin of its group. A group's list sorts by NEAREST and has TRACK NEAREST UNFOUND.
+
+### Overlay
+
+- The new NEARBY dock shows the unfound pin you came near: its picture, name, group and description, with MARK FOUND, SHOW ON MAP and TELEPORT. Over the game its popup shows by itself and hides after a time you choose, and the minimap highlights the pin. Its keys: Ctrl+Shift+F marks the pin found, Ctrl+Shift+N opens the map on it, Ctrl+Shift+T teleports you there where the trainer can.
+- The new TRACKING dock shows the pin you track, its distance and direction, NEXT UNFOUND and STOP. Ctrl+Shift+R tracks the nearest unfound pin, and the next one on each press.
+- TELEPORT BACK (Ctrl+Shift+B) takes you back to where you were before the last teleport, and pressed again, forth.
+- NOTIFICATIONS show short notes at the edge of the screen while you play: the overlay is ready, where a teleport took you, a pin found, a pin saved. In the dock's settings each kind turns on or off and gets its own time.
+- Every dock has a cog with its own settings: the minimap can turn with you, NEARBY picks what its card shows and how close a pin must be, MODS can hide numbers and hotkeys.
+- PIN HERE from a key keeps the game in front, and a note says the pin is saved.
+
+### App
+
+- Resources lists each map's data on this PC with its size and DELETE, and CLEAN UP removes the pictures and clips no pin points at. It also resets your hotkeys, opens and clears the logs, and opens the data folder.
+- A new look, Default-OLED: a black page for OLED screens, an emerald accent, larger text and names without capitals.
+- Settings' tabs fit in one compact row.
+- A release comes as Impulse.zip alone, a third of the old download: take Impulse.exe out of it. A build older than 0.9.0 updates to 0.9.0 first, then here.
+- Ctrl+F jumps to the mods' search, on the page and over the game.
+- The star on a game says ADD TO FAVORITES or REMOVE FROM FAVORITES.
+- When a firewall or antivirus blocks Impulse from the internet, a dialog says so and how to let it through.
+- Hotkeys run at a higher priority, out of Windows' power throttling, and the log notes any key that came late.
+
+### Fixes
+
+- Impulse connects to Wand on PCs that refuse to replace a file in its data folder.
+- Maps that can't show where you are, such as Avatar: Frontiers of Pandora's, now teleport to their pins.
+
 ## [0.9.0] - 2026-12-05
 
 ### Maps

@@ -6,6 +6,7 @@ pub const CHEATS_FAILED_TAG: Key = Key("cheats-failed-tag");
 pub const CHEATS_FAILED: Key = Key("cheats-failed");
 pub const CHEATS_FAILED_BODY: Key = Key("cheats-failed-body");
 pub const CHEATS_FILTER: Key = Key("cheats-filter");
+pub const CHEATS_FILTER_KEY: Key = Key("cheats-filter-key");
 
 pub const CHEATS_PINNED: Key = Key("cheats-pinned");
 pub const CHEATS_KEPT: Key = Key("cheats-kept");

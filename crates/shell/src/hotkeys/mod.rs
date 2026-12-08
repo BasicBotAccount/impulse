@@ -21,7 +21,7 @@ use futures::{
 };
 use gpui_kit::{App, Context, Entity, FocusHandle, Task, Window};
 use keyhook::{Outcome, Step, Trigger};
-use model::Chord;
+use model::{Chord, Ref};
 
 use crate::{
     input::{Action, Input, Owner, Scope},
@@ -165,6 +165,31 @@ impl Hotkeys {
     /// What `target`, being bound, holds so far.
     pub fn held(&self, target: &Target) -> Option<Option<Chord>> {
         self.capture.as_ref().filter(|capture| capture.target == *target).map(|capture| capture.held)
+    }
+
+    /// Whether the user has changed any slot from its source's key.
+    pub fn customized(&self) -> bool {
+        self.store.customized()
+    }
+
+    /// Takes back every choice: each slot is its source's key again, in the sheets held and in the live run.
+    pub fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss(window, cx);
+        self.cancel(cx);
+        self.store.reset();
+        let (trainers, input) = (self.trainers.clone(), self.input.clone());
+        let mut held: Vec<Ref> = Vec::new();
+        for sheet in trainers.read(cx).sheets() {
+            if !held.contains(&sheet.trainer) {
+                held.push(sheet.trainer.clone());
+            }
+        }
+        trainers.update(cx, |trainers, cx| {
+            for trainer in &held {
+                trainers.rebind(trainer, |sheet, cx| Self::slots_with(&self.store, input.read(cx), sheet), cx);
+            }
+        });
+        self.arm(cx);
     }
 
     pub fn set_enabled(&mut self, on: bool, cx: &mut Context<Self>) {

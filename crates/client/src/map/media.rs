@@ -2,6 +2,7 @@
 //! holds, so it is kept once and travels by name.
 
 use std::{
+    fmt,
     fs::File,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -40,6 +41,18 @@ const SHOT_QUALITY: u8 = 85;
 pub const ICON_BYTES: u64 = 1 << 20;
 const SVG: &str = "svg";
 
+/// Bytes refused for what they are: of no kept format, past their size, or not the file their name says.
+#[derive(Debug)]
+pub struct Unfit(&'static str);
+
+impl fmt::Display for Unfit {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for Unfit {}
+
 /// Whether the kept `name` is a clip.
 pub fn is_clip(name: &str) -> bool {
     let suffix = Path::new(name).extension().and_then(|ext| ext.to_str());
@@ -74,7 +87,7 @@ fn icon_suffix(bytes: &[u8]) -> Result<&'static str> {
     match () {
         _ if bytes.starts_with(b"\x89PNG") => Ok("png"),
         _ if markup => Ok(SVG),
-        _ => bail!("not a PNG or SVG"),
+        _ => bail!(Unfit("not a PNG or SVG")),
     }
 }
 
@@ -97,7 +110,7 @@ pub fn take(dir: &Path, name: &str, from: impl Read, most: u64) -> Result<()> {
     let svg = name.ends_with(SVG);
     let (staged, digest, head) = copy(dir, from, if svg { usize::MAX } else { HEAD }, most)?;
     let made = if svg { format!("{}.{}", storage::hex(&digest), icon_suffix(&head)?) } else { named(&digest, &head)? };
-    ensure!(made == name, "a file not of its name");
+    ensure!(made == name, Unfit("a file not of its name"));
     publish(staged, &kept)
 }
 
@@ -111,7 +124,7 @@ fn copy(dir: &Path, mut from: impl Read, head: usize, most: u64) -> Result<(Stag
             break;
         }
         total += read as u64;
-        ensure!(total <= most, "a file past its size");
+        ensure!(total <= most, Unfit("a file past its size"));
         let bytes = &buffer[..read];
         first.extend_from_slice(&bytes[..(head.saturating_sub(first.len())).min(read)]);
         hasher.update(bytes);
@@ -171,7 +184,7 @@ fn named(digest: &[u8], head: &[u8]) -> Result<String> {
     let starts = |at: usize, magic: &[u8]| head.get(at..at + magic.len()) == Some(magic);
     let format = FORMATS.iter().find(|format| starts(format.at, format.magic));
     let Some(format) = format.filter(|format| format.suffix != "mp4" || !STILL_OR_SOUND.iter().any(|brand| starts(8, brand))) else {
-        bail!("not a picture or clip");
+        bail!(Unfit("not a picture or clip"));
     };
     Ok(format!("{}.{}", storage::hex(digest), format.suffix))
 }

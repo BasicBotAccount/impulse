@@ -16,7 +16,9 @@ use gpui_kit::{
 use i18n::Arg;
 use tweak_ui::{
     Role, Text, tokens,
-    widgets::{Press, Row, Size, Variant, WithTip, anchor, button, callout, clipped, icon, icon_button, panel, rows, text, tip},
+    widgets::{
+        Press, Row, Rows, Size, Variant, WithTip, anchor, button, callout, clipped, icon, icon_button, keycap, panel, rows, text, tip,
+    },
 };
 
 use super::{CheatList, Printed, controls::column};
@@ -35,39 +37,41 @@ use crate::{
 impl CheatList {
     pub(super) fn cheats(&self, game: Option<&Game>, cx: &Context<Self>) -> Div {
         let tk = tokens(cx);
-        let column = v_flex().flex_1().min_w_0().gap(tk.u(3.));
+        let (gap, docked) = (tk.u(3.), self.docked.is_some());
+        let column = v_flex().flex_1().min_w_0().when(!docked, |column| column.gap(gap));
+        // A dock frames the list, which goes edge to edge there: what shows above it keeps off the dock's edges.
+        let head = v_flex().gap(gap).when(docked, |head| head.p(gap));
         let Some(game) = game else { return column };
         if game.support == Support::NoTrainer {
-            return column.child(self.no_trainer(game, cx));
+            return column.child(head.child(self.no_trainer(game, cx)));
         }
         let running = self.is_running(cx);
         let trainers = self.trainers.read(cx);
         let sheet = match trainers.get(&game.id) {
             Some(Load::Ready(sheet)) => sheet,
             Some(Load::Failed(failure)) => {
-                return column.child(notice_card(
-                    t(cx, key::CHEATS_FAILED_TAG),
-                    t(cx, key::CHEATS_FAILED),
-                    failed(cx, key::CHEATS_FAILED_BODY, failure),
-                    cx,
-                ));
+                let body = failed(cx, key::CHEATS_FAILED_BODY, failure);
+                return column.child(head.child(notice_card(t(cx, key::CHEATS_FAILED_TAG), t(cx, key::CHEATS_FAILED), body, cx)));
             }
             // The disk answers within a frame or two: a card would only flash.
             None if trainers.is_loading(&game.id) => return column,
             _ => {
-                return column.child(notice_card(t(cx, key::CHEATS_LOADING_TAG), t(cx, key::CHEATS_LOADING), t(cx, key::CHEATS_KEPT), cx));
+                let card = notice_card(t(cx, key::CHEATS_LOADING_TAG), t(cx, key::CHEATS_LOADING), t(cx, key::CHEATS_KEPT), cx);
+                return column.child(head.child(card));
             }
         };
         let Some(printed) = self.printed.as_ref().filter(|printed| printed.game == game.id) else { return column };
+        let above = [
+            (game.support == Support::UpdatePending).then(|| update_callout(cx).into_any_element()),
+            (!running).then(|| match game.installed() {
+                true => run_note(self.runs.read(cx), &game.id, cx).into_any_element(),
+                false => text(Text::Meta, t(cx, key::CHEATS_NOT_INSTALLED), cx).text_color(tk.color.text_3).into_any_element(),
+            }),
+            printed.notes.as_ref().map(|notes| self.notes(notes, sheet, cx).into_any_element()),
+        ];
+        let mut above = above.into_iter().flatten().peekable();
         column
-            .when(game.support == Support::UpdatePending, |column| column.child(update_callout(cx)))
-            .when(!running, |column| {
-                column.child(match game.installed() {
-                    true => run_note(self.runs.read(cx), &game.id, cx),
-                    false => text(Text::Meta, t(cx, key::CHEATS_NOT_INSTALLED), cx).text_color(tk.color.text_3),
-                })
-            })
-            .when_some(printed.notes.as_ref(), |column, notes| column.child(self.notes(notes, sheet, cx)))
+            .when(above.peek().is_some(), |column| column.child(head.children(above)))
             .child(self.cheat_list(game, sheet, printed, running, cx))
     }
 
@@ -141,6 +145,7 @@ impl CheatList {
         }
         // The kit's rows: a hairline between two, none after the last, the outer ones round to the panel's corners.
         rows()
+            .when(self.docked.is_some(), Rows::flush)
             .row(self.collections_bar(&game.id, sheet, running, cx))
             .row(
                 filter(&self.filter, cx)
@@ -148,6 +153,7 @@ impl CheatList {
                     .pl(tk.u(3.5))
                     .pr(tk.u(2.))
                     .gap(tk.u(2.5))
+                    .child(keycap("filter-key", t(cx, key::CHEATS_FILTER_KEY), cx))
                     .child(text(Text::Meta, shown_text(shown, cx), cx).flex_none().text_color(tk.color.text_4))
                     .child(self.saved_bar(&game.id, sheet, running, cx)),
             )
@@ -176,7 +182,7 @@ impl CheatList {
             .px(tk.u(3.5))
             .gap(tk.u(2.5))
             .when(id == PINNED, |header| header.child(icon(Icon::Pin.path(), 13., tk.color.accent.ink)))
-            .child(text(Text::Heading, title.clone(), cx))
+            .child(text(Text::Group, title.clone(), cx))
             .child(text(Text::Meta, format!("{count:02}"), cx).text_color(tk.color.text_4))
             .child(div().flex_1())
             .when_some(fold, |header, folded| {
@@ -209,6 +215,12 @@ impl CheatList {
         };
         let pin_label = t(cx, if pinned { key::CHEATS_UNPIN } else { key::CHEATS_PIN });
         let pin_color = if pinned { tk.color.accent.ink } else { tk.color.text_4 };
+        // The page shows both, whatever the dock's choices.
+        let (numbers, hotkeys) = (self.docked.is_none_or(|docked| docked.numbers), self.docked.is_none_or(|docked| docked.hotkeys));
+        let dot = div().size(px(7.)).flex_none().border_1().map(|dot| match live {
+            true => dot.bg(tk.color.accent.base).border_color(tk.color.accent.base),
+            false => dot.border_color(tk.color.stroke_2),
+        });
         // GPUI repaints a hover style on its own only for an element with an id.
         h_flex()
             .id(("cheat", index))
@@ -220,21 +232,12 @@ impl CheatList {
                 true => row.bg(tk.color.accent.soft),
                 false => row.hover(move |style| style.bg(tk.color.hover)),
             })
-            .child(
-                h_flex()
-                    .w(px(48.))
-                    .flex_none()
-                    .gap(tk.u(2.))
-                    .child(div().size(px(7.)).flex_none().border_1().map(|dot| match live {
-                        true => dot.bg(tk.color.accent.base).border_color(tk.color.accent.base),
-                        false => dot.border_color(tk.color.stroke_2),
-                    }))
-                    .child(text(Text::Meta, format!("{number:02}"), cx).text_color(if live {
-                        tk.color.accent.ink
-                    } else {
-                        tk.color.text_4
-                    })),
-            )
+            .map(|row| match numbers {
+                true => row.child(h_flex().w(px(48.)).flex_none().gap(tk.u(2.)).child(dot).child(
+                    text(Text::Meta, format!("{number:02}"), cx).text_color(if live { tk.color.accent.ink } else { tk.color.text_4 }),
+                )),
+                false => row.child(dot),
+            })
             .child(
                 // Shrinks with the caps, in proportion to their widths.
                 h_flex()
@@ -250,12 +253,12 @@ impl CheatList {
                             .on_press(cx.listener(move |list, _, _, cx| list.toggle_pin(index, cx))),
                     ),
             )
-            .child({
+            .when(hotkeys, |cheat| {
                 let caps = caps(&self.hotkeys, &printed.game, sheet, index, &row.keys, &row.shared, cx);
-                match cap {
+                cheat.child(match cap {
                     true => anchor(anchor::CAP, caps).into_any_element(),
                     false => caps.into_any_element(),
-                }
+                })
             })
             .child(
                 h_flex()

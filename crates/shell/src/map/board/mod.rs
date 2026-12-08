@@ -1,17 +1,21 @@
 //! The shown map and what the user did with it, shared by the stage, the sidebar and the card.
 //! They observe it; it notifies on what a person does (clicks, typing, the player's position), never per frame.
 
+mod course;
 mod groups;
 mod icons;
 mod listing;
+mod load;
 mod marks;
 mod media;
+mod merge;
 mod packs;
+mod spot;
 mod teleport;
+mod tracking;
 
-use std::{mem, path::PathBuf, rc::Rc, time::Duration};
+use std::{path::PathBuf, rc::Rc, time::Duration};
 
-use anyhow::Result;
 use client::{
     map::{
         heading::Bearing,
@@ -19,16 +23,17 @@ use client::{
     },
     storage::Paths,
 };
-use futures::{StreamExt, stream::BoxStream};
-use gpui_kit::{App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, Subscription, WeakEntity};
+use gpui_kit::{App, Context, Entity, EventEmitter, Subscription};
 use image::RgbaImage;
-use model::{Failure, Icon, Locale, Map, Point, Ref, Snapshot};
+use model::{Failure, Icon, Locale, Map, Point, Ref};
 use rustc_hash::FxHashSet;
 
 pub use groups::{GroupEdit, Home};
 pub use listing::{Marks, Place};
+pub use load::show;
 pub use media::{Attach, Target};
 pub use packs::{Changed, Compare};
+pub use spot::{Found, Pinned, Spot, Then};
 pub use teleport::Abilities;
 
 use listing::Scope;
@@ -36,7 +41,7 @@ use listing::Scope;
 use super::{icons::Icons, markers::GroupIcon};
 use crate::{
     Load,
-    run::{Fix, Lease, Run, Tracked},
+    run::{Lease, Run},
 };
 
 // How often the open map wants the player's position, and the minimap, which follows the player.
@@ -46,8 +51,9 @@ const LIVE_EVERY: Duration = Duration::from_millis(250);
 pub enum BoardEvent {
     /// A map went up; `first`: another map than the one shown, not a fresher copy of it; `retiled`: its tiles differ.
     Installed { first: bool, retiled: bool },
-    /// The player moved; only the stage draws where. A notify tells whether there is a player at all.
-    Moved,
+    /// The player moved, or was lost (`fix` false: the position is the last one); only the stage draws where. A notify
+    /// tells whether there is a player at all.
+    Moved { fix: bool },
     /// What shows changed: filters, layers, the search, found pins.
     Filtered,
     /// A pin or a mark of the user's was opened or closed.
@@ -58,12 +64,20 @@ pub enum BoardEvent {
     MarkMoved,
     /// The view should show `to`; `close`: near enough to tell pins apart.
     Bring { to: Point, close: bool },
-    /// The trainer moved the player to `to`.
-    Teleported { to: [f64; 3] },
+    /// The trainer moved the player to `to`, from where the run's last fix with its height had them.
+    Teleported { to: [f64; 3], from: Option<[f64; 3]> },
+    /// `Then::Found` marked a pin.
+    Found(Found),
     /// A pin of the user's was deleted.
     MarkDeleted,
+    /// TRACK THIS PIN (`None`: STOP): `Maps` owns what is tracked.
+    Track(Option<Pinned>),
+    /// NEXT UNFOUND.
+    TrackNext,
     /// A word of a pin of the user's in a group changed: what a list or a search holds, not what the map counts.
     Relisted,
+    /// The user's marks or records were written: news for their other PCs. A view, a camera or a filter is not.
+    Edited,
 }
 
 impl EventEmitter<BoardEvent> for Board {}
@@ -72,6 +86,8 @@ pub struct Board {
     paths: Paths,
     // The shown map's (its saved state is kept under it) and its locale: boards share a copy only when both match.
     id: Option<Ref>,
+    // What the source calls it, kept with the state for lists that cannot ask.
+    title: String,
     locale: Option<Locale>,
     pub map: Load<Rc<Map>>,
     // The copy's picture icons, shared with a board that takes the copy; it notifies this board when they are in.
@@ -100,6 +116,8 @@ pub struct Board {
     pub bearing: Option<Bearing>,
     // `player` is a current fix with its height: a pin can keep it.
     pub here: bool,
+    /// The tracker's last word was a fix: `player` is where the player is now.
+    pub fixed: bool,
     // What went wrong last, shown on the map.
     pub note: Option<Failure>,
     // The open game's TELEPORT HEIGHT, which `Maps` keeps here.
@@ -116,14 +134,11 @@ pub struct Board {
     // COMPARE ON MAP, and what WITH PACKS marks.
     compare: Option<Compare>,
     pub changed: Option<Rc<Changed>>,
+    // Done once the map asked for is in.
+    waiting: Option<Then>,
+    // What `Maps` tracks, as this board draws it.
+    route: Option<course::Route>,
     _fixes: Option<(Lease, Subscription)>,
-}
-
-/// A board's copy of a map, as another board takes it.
-pub struct Shared {
-    pub map: Rc<Map>,
-    icons: Entity<Icons>,
-    settled: bool,
 }
 
 impl Board {
@@ -141,6 +156,7 @@ impl Board {
         Self {
             paths,
             id: None,
+            title: String::new(),
             locale: None,
             map: Load::Pending,
             icons: None,
@@ -159,6 +175,7 @@ impl Board {
             player: None,
             bearing: None,
             here: false,
+            fixed: false,
             note: None,
             lift: 0.,
             abilities: Abilities::default(),
@@ -168,6 +185,8 @@ impl Board {
             packing: false,
             compare: None,
             changed: None,
+            waiting: None,
+            route: None,
             _fixes: None,
         }
     }
@@ -178,25 +197,6 @@ impl Board {
 
     pub fn asked(&self) -> Option<(&Ref, &Locale)> {
         self.id.as_ref().zip(self.locale.as_ref())
-    }
-
-    pub fn loaded(&self, id: &Ref, locale: &Locale) -> Option<Shared> {
-        let (Load::Ready(map), Some((icons, _))) = (&self.map, &self.icons) else { return None };
-        (self.asked() == Some((id, locale))).then(|| Shared { map: map.clone(), icons: icons.clone(), settled: self.settled })
-    }
-
-    /// Shows another board's copy, if any; true when it is settled and needs no load of its own.
-    pub fn take(&mut self, shared: Option<Shared>, cx: &mut Context<Self>) -> bool {
-        let Some(shared) = shared else { return false };
-        let settled = shared.settled;
-        self.share(shared, cx);
-        self.settled = settled;
-        settled
-    }
-
-    /// Shows another board's copy while this board's own load may still be on its way.
-    pub fn share(&mut self, shared: Shared, cx: &mut Context<Self>) {
-        self.install(shared.map, Some(shared.icons), cx);
     }
 
     /// `face` as drawn; a picture not in yet, or none, the default mark.
@@ -216,58 +216,13 @@ impl Board {
         }
     }
 
-    /// Waits for the map `id` in `locale`; the one shown keeps its state on disk first.
-    pub fn pending(&mut self, id: Ref, locale: Locale, cx: &mut Context<Self>) {
-        self.save();
-        // The same map again (a revision, a language) keeps its open group.
-        if self.id.as_ref() != Some(&id) {
-            self.scope = None;
-        }
-        self.unload();
-        (self.id, self.locale, self.compare) = (Some(id), Some(locale), None);
-        if self.saved.original() {
-            self.saved_mut().set_original(false);
-        }
-        self.watch(cx);
-        cx.notify();
-    }
-
-    /// A fresh copy of the map on screen keeps the user's state, not what refers to its pins.
-    /// `icons`: those of another board's copy; `None` cuts this copy's own.
-    fn install(&mut self, map: Rc<Map>, icons: Option<Entity<Icons>>, cx: &mut Context<Self>) {
-        let icons = icons.unwrap_or_else(|| cx.new(|cx| Icons::new(&map, self.art.clone(), cx)));
-        self.icons = Some((icons.clone(), cx.observe(&icons, |_, _, cx| cx.notify())));
-        // A copy shared after this board's own load failed is a first one too.
-        let first = !matches!(self.map, Load::Ready(_));
-        let retiled = !matches!(&self.map, Load::Ready(shown) if shown.tile_sets == map.tile_sets);
-        if first {
-            self.saved = Rc::new(self.id.as_ref().map_or_else(Saved::default, |id| Saved::load(&self.paths, id, &map)));
-        }
-        // Titles an older build saved turn into ids once a copy names them.
-        if !self.saved.view().hidden_labels.is_empty() {
-            self.saved_mut().view_mut().resolve(&map.regions);
-        }
-        (self.map, self.selected, self.mark, self.haystacks) = (Load::Ready(map), None, None, Vec::new());
-        self.index();
-        self.recount();
-        self.want_icons(cx);
-        self.watch(cx);
-        cx.emit(BoardEvent::Installed { first, retiled });
-        cx.notify();
-    }
-
-    /// The map could not be loaded; a copy on screen stays.
-    pub fn fail(&mut self, why: Failure, cx: &mut Context<Self>) {
-        if matches!(self.map, Load::Pending) {
-            self.map = Load::Failed(why);
-            cx.notify();
-        }
-    }
-
     /// Keeps what changed of the user's state of the map on screen; blocking, so saves land in order (small, on a click).
-    pub fn save(&mut self) {
-        if self.saves && matches!(self.map, Load::Ready(_)) {
-            self.saved_mut().flush();
+    pub fn save(&mut self, cx: &mut Context<Self>) {
+        if !self.saves || !matches!(self.map, Load::Ready(_)) {
+            return;
+        }
+        if self.saved_mut().flush() {
+            cx.emit(BoardEvent::Edited);
         }
     }
 
@@ -289,9 +244,11 @@ impl Board {
     }
 
     /// The stage's camera, kept with the map at the next save.
-    pub fn keep_camera(&mut self, camera: Option<(f64, f64, f64)>) {
-        if self.saved.view().camera != camera {
-            self.saved_mut().view_mut().camera = camera;
+    pub fn keep_camera(&mut self, kept: Option<KeptCamera>) {
+        let (camera, angle) = (kept.map(|kept| (kept.x, kept.y, kept.span)), kept.map_or(0., |kept| kept.angle));
+        if (self.saved.view().camera, self.saved.view().angle) != (camera, angle) {
+            let view = self.saved_mut().view_mut();
+            (view.camera, view.angle) = (camera, angle);
         }
     }
 
@@ -309,7 +266,7 @@ impl Board {
     }
 
     fn filtered(&mut self, cx: &mut Context<Self>) {
-        self.save();
+        self.save(cx);
         cx.emit(BoardEvent::Filtered);
         cx.notify();
     }
@@ -378,38 +335,12 @@ impl Board {
         open
     }
 
-    pub fn set_run(&mut self, run: Option<Run>, cx: &mut Context<Self>) {
-        self.run = run;
-        if self.run.is_none() {
-            (self.player, self.bearing, self.here) = (None, None, false);
-        }
-        self.watch(cx);
-        cx.notify();
-    }
-
     pub fn on_screen(&self, id: &Ref) -> bool {
         self.open && self.id.as_ref() == Some(id)
     }
 
     pub fn is_open(&self) -> bool {
         self.open
-    }
-
-    /// Whether showing the map has to load it: it failed, or it was let go of.
-    pub fn unloaded(&self) -> bool {
-        matches!(self.map, Load::Failed(_)) || self.id.is_none()
-    }
-
-    /// Lets go of the map, closed for a while; the user's state of it was saved when it closed.
-    pub fn forget(&mut self) {
-        self.unload();
-        (self.id, self.locale, self.saved, self.layers) = (None, None, Rc::default(), Rc::default());
-    }
-
-    /// Lets go of the copy shown and of what points into it.
-    fn unload(&mut self) {
-        (self.map, self.icons, self.settled, self.haystacks) = (Load::Pending, None, false, Vec::new());
-        (self.selected, self.mark) = (None, None);
     }
 
     /// The map up, and its id.
@@ -425,72 +356,17 @@ impl Board {
         }
         self.watch(cx);
     }
+}
 
-    /// Asks the run's tracker for fixes while the map is open and both the trainer and the map can place the player;
-    /// closed, it shows where the player last was.
-    fn watch(&mut self, cx: &mut Context<Self>) {
-        let frame = match &self.map {
-            Load::Ready(map) => map.frame.clone(),
-            _ => None,
-        };
-        let tracker = self.run.as_ref().and_then(|run| run.tracker.clone());
-        let (Some(tracker), Some(frame)) = (tracker, frame) else {
-            self._fixes = None;
-            return;
-        };
-        let lease = self.open.then(|| tracker.update(cx, |tracker, cx| tracker.lease(self.every, &frame, cx)));
-        // Where the player was and the way they last went, before the next fix.
-        match tracker.read(cx).last() {
-            Some(fix) => self.fixed(fix, cx),
-            None => self.lost(cx),
-        }
-        let Some(lease) = lease else {
-            self._fixes = None;
-            return;
-        };
-        let fixes = cx.subscribe(&tracker, |board, _, tracked: &Tracked, cx| match tracked {
-            Tracked::Fix(fix) => board.fixed(*fix, cx),
-            Tracked::Lost => board.lost(cx),
-        });
-        self._fixes = Some((lease, fixes));
-    }
-
-    /// The last position stays, to teleport from at its height; the way is no longer known.
-    fn lost(&mut self, cx: &mut Context<Self>) {
-        let here = mem::take(&mut self.here);
-        if self.bearing.take().is_some() || here {
-            cx.emit(BoardEvent::Moved);
-        }
-    }
-
-    /// Tells the stage only when the player, the bearing or `here` changed.
-    fn fixed(&mut self, fix: Fix, cx: &mut Context<Self>) {
-        if self.player == Some(fix.position) && self.bearing == fix.bearing && self.here == fix.height {
-            return;
-        }
-        if self.player.replace(fix.position).is_none() {
-            cx.notify();
-        }
-        (self.bearing, self.here) = (fix.bearing, fix.height);
-        cx.emit(BoardEvent::Moved);
-    }
+/// The stage's camera as kept with the map's state: its center, span and turn.
+#[derive(Clone, Copy)]
+pub struct KeptCamera {
+    pub x: f64,
+    pub y: f64,
+    pub span: f64,
+    pub angle: f64,
 }
 
 pub fn plane((x, y): (f64, f64)) -> Point {
     Point { x, y }
-}
-
-/// Shows each copy on `board`, then marks it settled; a cached one only when the board holds none, as the other board
-/// may have shared its own.
-pub async fn show(board: &WeakEntity<Board>, mut snapshots: BoxStream<'static, Snapshot<Map>>, cx: &mut AsyncApp) -> Result<()> {
-    while let Some(snapshot) = snapshots.next().await {
-        board.update(cx, |board, cx| match snapshot {
-            Snapshot::Cached(Some(_)) if matches!(board.map, Load::Ready(_)) => {}
-            Snapshot::Cached(Some(map)) | Snapshot::Fresh(Ok(map)) => board.install(Rc::new(map), None, cx),
-            // The network is next.
-            Snapshot::Cached(None) => {}
-            Snapshot::Fresh(Err(e)) => board.fail(e, cx),
-        })?;
-    }
-    board.update(cx, |board, _| board.settled = true)
 }

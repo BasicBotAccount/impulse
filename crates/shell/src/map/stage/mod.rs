@@ -3,6 +3,7 @@
 
 mod camera;
 mod compare;
+mod ground;
 mod input;
 mod label;
 mod marker;
@@ -11,7 +12,9 @@ mod motion;
 mod overlays;
 mod paint;
 mod pins;
+mod player;
 mod rise;
+mod route;
 mod spot;
 mod tiles;
 
@@ -21,8 +24,9 @@ use crate::ui::{
 };
 use std::{ops::RangeInclusive, path::PathBuf, rc::Rc, sync::Arc, time::Instant};
 
+use client::map::player::Marker as PlayerLook;
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, Entity, FocusHandle, Font, FontWeight, HitboxBehavior, Hsla, IntoElement, Pixels, Render,
+    AnyElement, AnyView, App, Bounds, Context, Entity, FocusHandle, Font, FontWeight, HitboxBehavior, Hsla, IntoElement, Pixels, Render,
     RenderImage, SharedString, Task, Window, canvas, div, prelude::*, px, rgb,
 };
 use model::{Map, Point};
@@ -33,40 +37,20 @@ use tweak_ui::{
 };
 
 use super::{
-    board::{Board, BoardEvent, plane},
+    board::{Board, BoardEvent, KeptCamera, plane},
     keys::STAGE,
     live::LiveMap,
     markers::{Images, MarkerPalette},
     more::More,
+    player::PlayerMarker,
 };
 use crate::{Load, ui::Look};
 use camera::{Camera, Glide, Pixel, extent};
+use input::Drag;
 use motion::Walk;
+use overlays::Menu;
 use pins::Marker;
 use tiles::Tiles;
-
-/// What the corner shows beside its buttons.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Menu {
-    Closed,
-    Layers,
-    More,
-}
-
-struct Drag {
-    last: gpui_kit::Point<Pixels>,
-    moved: bool,
-    // Alt on one of the user's pins: it moves, not the map.
-    moving: Option<Moving>,
-}
-
-/// A pin of the user's on its way: its tip keeps its offset from the cursor on the view, under a moving camera too.
-struct Moving {
-    id: Rc<str>,
-    // On the window: the stage may move under it.
-    cursor: gpui_kit::Point<Pixels>,
-    grab: Pixel,
-}
 
 /// What was worked out from the shown map's pins or points at them: forgotten with the map.
 #[derive(Default)]
@@ -86,6 +70,10 @@ struct Shown {
     hovered_mark: Option<Rc<str>>,
     // Where a right click opened its menu.
     target: Option<Point>,
+    // The minimap's Nearby pin and its index, found once per pin.
+    nearby: Option<(Rc<str>, Option<usize>)>,
+    // The route's distance as worded, made when the whole number changes.
+    route: Option<(i64, SharedString)>,
 }
 
 impl Shown {
@@ -104,6 +92,8 @@ pub(super) struct PaintLook {
     pub accent: Hsla,
     pub shadow: Hsla,
     pub count_size: Pixels,
+    /// The player's marker and its color.
+    pub player: (PlayerLook, Hsla),
     pub font: Font,
     pub palette: MarkerPalette,
 }
@@ -122,6 +112,8 @@ pub struct Stage {
     // `None` until the map is first painted: the view's size decides it.
     camera: Option<Camera>,
     glide: Option<Glide>,
+    // The angle a key or the compass turns the map to.
+    turn: Option<f64>,
     // A pin brought before the camera was made, and whether close.
     brought: Option<(Point, bool)>,
     // When the last frame that moved something was painted.
@@ -138,6 +130,10 @@ pub struct Stage {
     menu: Menu,
     // The `⋯` menu's body; the minimap has none.
     more: Option<Entity<More>>,
+    // What stands beside the readout, given from above (the sync's state); the minimap has none.
+    beside: Option<AnyView>,
+    // In the HUD's dock, where `beside` leads nowhere.
+    docked: bool,
     // The corner's buttons and menus.
     corner_focus: FocusHandle,
     spot_focus: FocusHandle,
@@ -151,12 +147,14 @@ pub struct Stage {
 }
 
 impl Stage {
-    pub fn new(board: Entity<Board>, tile_dir: PathBuf, more: Entity<More>, cx: &mut Context<Self>) -> Self {
-        Self { more: Some(more), ..Self::with(board, tile_dir, None, cx) }
+    pub fn new(board: Entity<Board>, tile_dir: PathBuf, more: Entity<More>, beside: AnyView, cx: &mut Context<Self>) -> Self {
+        Self { more: Some(more), beside: Some(beside), ..Self::with(board, tile_dir, None, cx) }
     }
 
     pub fn mini(live: Entity<LiveMap>, cx: &mut Context<Self>) -> Self {
         cx.observe(&live, |_, _, cx| cx.notify()).detach();
+        let nearby = live.read(cx).nearby().clone();
+        cx.observe(&nearby, |_, _, cx| cx.notify()).detach();
         let (board, tile_dir) = (live.read(cx).board.clone(), live.read(cx).tile_dir.clone());
         Self { tiles: Tiles::small(), follow: true, ..Self::with(board, tile_dir, Some(live), cx) }
     }
@@ -169,7 +167,7 @@ impl Stage {
         .detach();
         cx.subscribe(&board, |stage, board, event: &BoardEvent, cx| match event {
             BoardEvent::Installed { first, retiled } => stage.installed(*first, *retiled, board.read(cx)),
-            BoardEvent::Moved => {
+            BoardEvent::Moved { .. } => {
                 stage.followed(board.read(cx));
                 cx.notify();
             }
@@ -190,8 +188,12 @@ impl Stage {
             BoardEvent::MarkAdded
             | BoardEvent::MarkMoved
             | BoardEvent::Teleported { .. }
+            | BoardEvent::Found(_)
             | BoardEvent::MarkDeleted
-            | BoardEvent::Relisted => {}
+            | BoardEvent::Track(_)
+            | BoardEvent::TrackNext
+            | BoardEvent::Relisted
+            | BoardEvent::Edited => {}
             BoardEvent::Bring { to, close } => {
                 let board = board.read(cx);
                 if let Load::Ready(map) = &board.map {
@@ -202,6 +204,7 @@ impl Stage {
         .detach();
         // Markers are drawn in the accent.
         cx.observe_global::<Look>(|stage, _| stage.stale.extend(stage.images.clear())).detach();
+        cx.observe_global::<PlayerMarker>(|_, cx| cx.notify()).detach();
         // A minimap made for a map already up missed its `Installed`.
         let shown = match &board.read(cx).map {
             Load::Ready(map) => Shown::of(map),
@@ -217,6 +220,7 @@ impl Stage {
             stale: Vec::new(),
             camera: None,
             glide: None,
+            turn: None,
             brought: None,
             clock: None,
             bounds: Bounds::default(),
@@ -227,6 +231,8 @@ impl Stage {
             drag: None,
             menu: Menu::Closed,
             more: None,
+            beside: None,
+            docked: false,
             corner_focus: cx.focus_handle(),
             spot_focus: cx.focus_handle(),
             follow: false,
@@ -237,13 +243,20 @@ impl Stage {
         }
     }
 
+    pub fn set_docked(&mut self, docked: bool, cx: &mut Context<Self>) {
+        self.docked = docked;
+        cx.notify();
+    }
+
     pub fn take_focus(&self, window: &mut Window, cx: &mut App) {
         self.focus.focus(window, cx);
     }
 
-    /// The camera's center and span, to keep with the map's state.
-    pub fn view(&self) -> Option<(f64, f64, f64)> {
-        self.camera.map(|camera| (camera.center.x, camera.center.y, camera.span))
+    /// The camera, to keep with the map's state.
+    pub fn view(&self) -> Option<KeptCamera> {
+        // A turn on its way is kept as it ends.
+        let angle = |camera: &Camera| self.turn.unwrap_or(camera.angle());
+        self.camera.map(|camera| KeptCamera { x: camera.center.x, y: camera.center.y, span: camera.span, angle: angle(&camera) })
     }
 
     /// Lets go of what only an open map needs.
@@ -257,55 +270,6 @@ impl Stage {
         }
     }
 
-    /// Escape: the corner's menu or THIS SPOT; false when neither was open.
-    pub fn close_top(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.menu != Menu::Closed {
-            self.set_menu(Menu::Closed, window, cx);
-        } else if self.shown.target.is_some() {
-            self.close_spot(window, cx);
-        } else {
-            return false;
-        }
-        true
-    }
-
-    /// A focus in THIS SPOT, a Tab's, goes back to the map with it.
-    fn close_spot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.spot_focus.contains_focused(window, cx) {
-            self.focus.focus(window, cx);
-        }
-        self.shown.target = None;
-        cx.notify();
-    }
-
-    /// FOLLOW ME, while the map places the player.
-    fn toggle_follow(&mut self, cx: &mut Context<Self>) {
-        let board = self.board.read(cx);
-        if board.player.is_some() && matches!(&board.map, Load::Ready(map) if map.frame.is_some()) {
-            self.follow ^= true;
-            self.center_on_player();
-            cx.notify();
-        }
-    }
-
-    /// Opens `menu`, or closes it when it shows already.
-    fn toggle_menu(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_menu(if self.menu == menu { Menu::Closed } else { menu }, window, cx);
-    }
-
-    /// One menu at a time, the right click one too. A menu going with the focus in the corner gives the focus to the
-    /// map, where Escape and the map's keys still reach.
-    fn set_menu(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
-        if self.menu != menu && self.menu != Menu::Closed && self.corner_focus.contains_focused(window, cx) {
-            self.focus.focus(window, cx);
-        }
-        if menu != Menu::Closed {
-            self.shown.target = None;
-        }
-        self.menu = menu;
-        cx.notify();
-    }
-
     /// A fresher copy of the same map keeps its tiles; its icons may have changed.
     fn installed(&mut self, first: bool, retiled: bool, board: &Board) {
         let Load::Ready(map) = &board.map else { return };
@@ -316,7 +280,10 @@ impl Stage {
         // A gesture begun on another map ends with it.
         (self.shown, self.glide, self.brought, self.clock, self.drag) = (Shown::of(map), None, None, None, None);
         if first {
-            self.camera = board.saved.view().camera.map(|(x, y, span)| Camera { center: Point { x, y }, span });
+            // The minimap's turn is the player's, never the big map's.
+            let view = board.saved.view();
+            let angle = if self.live.is_some() { 0. } else { view.angle };
+            (self.camera, self.turn) = (view.camera.map(|(x, y, span)| Camera::new(Point { x, y }, span, angle)), None);
         }
     }
 
@@ -411,10 +378,12 @@ impl Render for Stage {
             }
         };
         let palette = MarkerPalette::of(cx);
+        let player = PlayerMarker::get(cx);
         let look = PaintLook {
             accent: tk.color.accent.base,
             shadow: Hsla { a: 0.9, ..if tk.dark { tk.stage.base } else { tk.color.text_1 } },
             count_size: tk.text(tk.character.of_text(Text::Meta).size),
+            player: (player, player.color.map_or(tk.color.accent.base, |color| rgb(color).into())),
             font: Font { weight: FontWeight::BOLD, ..tk.ui_font() },
             palette,
         };
@@ -432,6 +401,11 @@ impl Render for Stage {
         let layer = div().id("map-canvas").relative().size_full().track_focus(&self.focus).key_context(STAGE);
         let layer =
             self.bind_keys(layer, cx).child(canvas).children(self.chip(&map, board, window, cx)).children(self.spot(&map, board, cx));
-        stage.child(layer).child(self.readout(board, cx)).children(corner(self, Some(&map))).into_any_element()
+        stage
+            .child(layer)
+            .child(self.readout(board, cx))
+            .children(self.strip(board, cx))
+            .children(corner(self, Some(&map)))
+            .into_any_element()
     }
 }

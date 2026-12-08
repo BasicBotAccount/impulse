@@ -28,7 +28,7 @@ paths:
 - Never prefetch trainers. A trainer DLL is asked bare first, then named; a body of another hash is a failure. One the CDN cannot give is taken read-only from Wand's own download only when it hashes to the API's.
 
 ## Maps
-- A trainer places the player by blueprint bit 8 or a title map's flag 2, teleports by bit 4 or `supportsTeleport`, else flag 4. The position is the legacy `wm_coord_*` exchange; an axis never sent is NaN.
+- A trainer places the player by blueprint bit 8 or a title map's flag 2, teleports by bit 4 or `supportsTeleport`, else flag 4. A map teleports by its `supportsTeleport`, with `playerLocationDeltas` or without: a pin goes to its `gameCoords`. The position is the legacy `wm_coord_*` exchange; an axis never sent is NaN.
 - `AccountMaps`: the session's token, never kept; the map id is checked before a path is built, a record whose id is not a `safe_id` is dropped. A pin at `[0, 0]` is placed by its `gameCoords` only. Pictures and clips are not taken.
 - `gameCoordsMap` names the game axes along the plane's x and y, which must differ; up is the third. Game coordinates are never remapped.
 - Tiles: an xyz source, or a PMTiles archive's `fallback` first. An archive without one counts only on the maps CDN: `wand:pmtiles/<uuid>/{z}/{x}/{y}`, the address rebuilt from the uuid alone, never from map data. `map::Archives` is bounded; a changed ETag drops its copy.

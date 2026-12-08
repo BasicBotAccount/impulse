@@ -318,6 +318,14 @@ impl Shared {
                 }
             }
             Some(Incoming::Event(event)) => {
+                // A start that never gets ready leaves only these behind; once live they go to the UI.
+                if *self.phase.borrow() == Phase::Starting {
+                    match &event {
+                        Event::Initializing => log::debug!("trainer: initializing"),
+                        Event::Status(text) | Event::Log(text) => log::debug!("trainer: {text:?}"),
+                        _ => {}
+                    }
+                }
                 if event == Event::Ready {
                     self.phase.send_if_modified(|phase| {
                         let starting = *phase == Phase::Starting;

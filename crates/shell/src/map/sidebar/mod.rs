@@ -72,6 +72,9 @@ pub struct Sidebar {
     // The list's places, made again when what shows changes, and how many of them are drawn.
     listed: Option<list::Listed>,
     shown: usize,
+    // The list is ordered by distance from the player, and ordered again as the player moves.
+    nearest: bool,
+    resort: bool,
     images: Images,
     // Images to drop from the atlas when the sidebar is next drawn.
     stale: Vec<Arc<RenderImage>>,
@@ -88,7 +91,10 @@ impl Sidebar {
             }
         })
         .detach();
-        let relabel = cx.observe_global_in::<Texts>(window, |sidebar, window, cx| sidebar.relabel(window, cx));
+        let relabel = cx.observe_global_in::<Texts>(window, |sidebar, window, cx| {
+            sidebar.reword();
+            sidebar.relabel(window, cx);
+        });
         cx.observe_in(&board, window, |sidebar, board, window, cx| {
             if board.read(cx).scope().is_some() != sidebar.labeled {
                 sidebar.relabel(window, cx);
@@ -107,6 +113,14 @@ impl Sidebar {
                 (sidebar.listed, sidebar.menu_for, sidebar.menu_open) = (None, None, false);
                 if *first {
                     sidebar.folded.clear();
+                }
+            }
+            // Distances are the player's: a list shows them, and Nearest orders by them.
+            BoardEvent::Moved { fix } => {
+                let board = sidebar.board.read(cx);
+                if board.scope().is_some() || board.searching() {
+                    sidebar.resort |= *fix && sidebar.nearest;
+                    cx.notify();
                 }
             }
             // A pin given a position may now pass TELEPORTABLE ONLY.
@@ -133,6 +147,8 @@ impl Sidebar {
             views,
             listed: None,
             shown: list::SHOWN,
+            nearest: false,
+            resort: false,
             images: Images::default(),
             stale: Vec::new(),
         }

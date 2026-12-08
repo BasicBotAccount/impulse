@@ -111,7 +111,7 @@ dependencies = [
 
 [[package]]
 name = "agent"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "blocking",
@@ -835,7 +835,7 @@ dependencies = [
 
 [[package]]
 name = "capture"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "log",
@@ -922,7 +922,7 @@ dependencies = [
 
 [[package]]
 name = "checks"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "i18n",
  "proc-macro2",
@@ -956,13 +956,14 @@ dependencies = [
 
 [[package]]
 name = "client"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "agent",
  "anyhow",
  "blocking",
  "disk",
  "fetch",
+ "flate2",
  "futures",
  "getrandom 0.4.3",
  "image",
@@ -1512,12 +1513,13 @@ dependencies = [
 
 [[package]]
 name = "disk"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "log",
  "serde",
  "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1616,6 +1618,24 @@ name = "dpi"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
+
+[[package]]
+name = "drive"
+version = "0.10.0"
+dependencies = [
+ "base64 0.22.1",
+ "blocking",
+ "disk",
+ "futures",
+ "getrandom 0.4.3",
+ "log",
+ "model",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "ureq",
+ "url",
+]
 
 [[package]]
 name = "dtoa"
@@ -1892,9 +1912,10 @@ dependencies = [
 
 [[package]]
 name = "fetch"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
+ "model",
  "ureq",
  "url",
 ]
@@ -1928,7 +1949,7 @@ checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
 
 [[package]]
 name = "firewall"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3879,7 +3900,7 @@ dependencies = [
 
 [[package]]
 name = "i18n"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "fluent-bundle",
  "fluent-syntax",
@@ -4133,10 +4154,11 @@ checksum = "6e44b0a4eaa4c82f441d50a963f2d5f05a787240aeee097597033e72accfd22f"
 
 [[package]]
 name = "impulse"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "agent",
  "client",
+ "drive",
  "embed-resource",
  "gpui-kit",
  "journal",
@@ -4440,7 +4462,7 @@ dependencies = [
 
 [[package]]
 name = "journal"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "chrono",
  "futures",
@@ -4461,8 +4483,9 @@ dependencies = [
 
 [[package]]
 name = "keyhook"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
+ "log",
  "model",
  "windows-sys 0.61.2",
 ]
@@ -4529,7 +4552,7 @@ dependencies = [
 
 [[package]]
 name = "launchers"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "aes",
  "anyhow",
@@ -4893,7 +4916,7 @@ dependencies = [
 
 [[package]]
 name = "model"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "futures",
@@ -5890,7 +5913,7 @@ dependencies = [
 
 [[package]]
 name = "pe"
-version = "0.9.0"
+version = "0.10.0"
 
 [[package]]
 name = "percent-encoding"
@@ -6083,7 +6106,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "plugins"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "blocking",
@@ -6692,7 +6715,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "remote"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "async-io",
  "async-net",
@@ -7101,7 +7124,7 @@ dependencies = [
 
 [[package]]
 name = "sdk"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -7343,7 +7366,7 @@ dependencies = [
 
 [[package]]
 name = "shell"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "blocking",
@@ -7371,7 +7394,6 @@ dependencies = [
  "tray",
  "tweak-theme",
  "tweak-ui",
- "unicode-segmentation",
  "updater",
  "video",
 ]
@@ -7532,7 +7554,7 @@ dependencies = [
 
 [[package]]
 name = "sound"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -8304,7 +8326,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "topmost"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "windows-sys 0.61.2",
 ]
@@ -8370,7 +8392,7 @@ dependencies = [
 
 [[package]]
 name = "tray"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "windows-sys 0.61.2",
 ]
@@ -8596,7 +8618,7 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "updater"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "disk",
@@ -8770,7 +8792,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "video"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "log",
@@ -8815,7 +8837,7 @@ dependencies = [
 
 [[package]]
 name = "wand"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "agent",
  "anyhow",

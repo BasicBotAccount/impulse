@@ -115,6 +115,16 @@ impl Store {
         self.saved.edit(|saved| saved.game_only = on);
     }
 
+    /// Whether any slot holds a choice of the user's.
+    pub fn customized(&self) -> bool {
+        !self.saved.trainers.is_empty()
+    }
+
+    /// Every slot goes back to its source's key; the switches stay.
+    pub fn reset(&mut self) {
+        self.saved.edit(|saved| saved.trainers.clear());
+    }
+
     /// The cheat's slots: the source's bindings with the user's choices laid over them. A default
     /// holding the keys of a choice is dropped: a newer cheat list may bring it after the choice.
     pub fn slots(&self, trainer: &Ref, cheat: &Cheat) -> Vec<Option<Chord>> {
@@ -237,6 +247,11 @@ mod tests {
         store.choose(&g, "a", 0, Choice::Default);
         store.choose(&g, "a", 1, Choice::Default);
         assert!(Store::load(&paths).saved.trainers.is_empty());
+        store.choose(&g, "a", 0, Choice::Unbound);
+        assert!(store.customized());
+        store.reset();
+        assert!(!store.customized() && store.game_only() && !store.enabled(), "the choices go, the switches stay");
+        assert_eq!(store.slots(&g, &cheat()), [Chord::from_vks(&[112]), None]);
         store.choose(&g, "a", 1, Choice::Bound(Chord::from_vks(&[112]).unwrap()));
         assert_eq!(store.slots(&g, &cheat()), [None, Chord::from_vks(&[112])]);
         fs::remove_dir_all(&dir).unwrap();

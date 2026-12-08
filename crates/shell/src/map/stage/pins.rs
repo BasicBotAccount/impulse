@@ -100,7 +100,7 @@ mod tests {
     #[test]
     fn the_cursor_finds_the_marker_under_it() {
         let pins = [pin(0.5, 0.5), pin(0.6, 0.5)];
-        let (camera, size) = (Camera { center: Point { x: 0.5, y: 0.5 }, span: 1000. }, (400., 400.));
+        let (camera, size) = (Camera::new(Point { x: 0.5, y: 0.5 }, 1000., 0.), (400., 400.));
         let markers = markers(&pins, |_| true, camera.span, false);
         // The second pin's tip is at (300, 200), its head 19.5 px above.
         assert_eq!(hit(&markers, &[], &camera, size, (303., 182.)).map(|marker| marker.pin), Some(1));

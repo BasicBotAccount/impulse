@@ -11,7 +11,7 @@ use topmost::{Area, Away};
 use super::{
     Ask, Layer, Mode, fullscreen,
     in_game::{HUD_LAYER, InGameEvent},
-    reveal,
+    reveal, update_layer,
 };
 use crate::input::HudKey;
 
@@ -37,6 +37,10 @@ impl Layer {
                     let _ = self.asks.unbounded_send(Ask::Enter);
                 }
                 InGameEvent::Gone | InGameEvent::Off => self.waiting = false,
+                // Asked before: it says why the overlay will not come.
+                InGameEvent::Stalled => {
+                    let _ = self.asks.unbounded_send(Ask::Enter);
+                }
                 InGameEvent::Canvas(_) => {}
             }
         }
@@ -52,7 +56,7 @@ impl Layer {
             }
             InGameEvent::Canvas(CanvasEvent::Resized { .. }) => Ask::Refit,
             InGameEvent::Gone => Ask::Lost,
-            InGameEvent::Canvas(_) | InGameEvent::Off => return,
+            InGameEvent::Canvas(_) | InGameEvent::Off | InGameEvent::Stalled => return,
         };
         let _ = self.asks.unbounded_send(ask);
     }
@@ -68,14 +72,14 @@ pub(super) async fn enter(
     topmost::cloak(hwnd, true);
     // A hidden or minimized window neither draws nor turns fullscreen; it is put back on the way out.
     let away = topmost::restore(hwnd);
-    layer.update_in(cx, |layer, window, cx| {
+    update_layer(layer, cx, |layer, window, cx| {
         layer.exclusive = false;
         layer.turn(Mode::Over { game, inside: true, away }, window, cx);
     })?;
     // Frameless first: GPUI's switch saves the window's rect for the way back.
     fullscreen(true, cx).await?;
     fit(hwnd, game, Some(size));
-    let drawn = layer.update_in(cx, |layer, window, cx| {
+    let drawn = update_layer(layer, cx, |layer, window, cx| {
         let in_game = layer.in_game.read(cx);
         let Some(layers) = in_game.layers() else { return false };
         // Before the first frame, so the layer is described with the input; the block waits for the layer.
@@ -104,7 +108,7 @@ pub(super) async fn leave(
     away: Option<Away>,
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
-    layer.update_in(cx, |layer, window, cx| {
+    update_layer(layer, cx, |layer, window, cx| {
         // First, so no key typed from now on lands in the window on its way out.
         layer.typing = false;
         window.mirror_frames(None);

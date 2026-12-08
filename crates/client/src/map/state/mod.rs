@@ -3,12 +3,16 @@
 //! pins), whose records carry ids and change stamps and a delete leaves a tombstone, so two copies can merge record by record.
 
 mod changes;
+mod erase;
+mod gate;
+mod ident;
 mod import;
 mod layers;
 mod legacy;
 mod own;
 mod packs;
 mod records;
+mod replica;
 mod restore;
 mod stack;
 mod view;
@@ -19,20 +23,28 @@ use std::rc::Rc;
 use model::{Frame, Map, Pin, Point, Ref};
 use serde::{Deserialize, Serialize};
 
-use self::legacy::Parts;
 use self::records::{Flags, delete, flip, is_on, stamp, touch};
 use self::views::Views;
 pub use self::{
     changes::{Added, Changes},
+    erase::kept,
+    gate::{Claim, claim, wait},
+    ident::{Known, known},
     import::Imported,
     layers::{Category, Face, Group, GroupDiff, Hide, Layers},
     own::{IconRef, Link, OwnCategory, OwnGroup, OwnIcon},
     packs::{Export, Pack, PackCounts, PackFile, PackFit, PackFound, PackInfo, PackShare},
+    replica::Merged,
     stack::pack_of,
     view::{Builtin, Filters, Look, View},
     views::{CurrentView, SavedView},
 };
-use crate::storage::{self, Paths, Stored};
+// The sync's tests merge without a claim; the app goes through `Claim::merge`.
+#[cfg(test)]
+pub(crate) use self::replica::merge_files;
+pub(crate) use self::replica::{Replica, Unread, readable};
+use self::{ident::Ident, legacy::Parts};
+use crate::storage::{self, MapFiles, Paths, Stored};
 
 /// Colors of the user's own pins, new ones taking the next.
 pub const PALETTE: [u32; 6] = [0x10BDDB, 0xF5C542, 0xFF6B6B, 0x7BD88F, 0xB28DFF, 0xF2F5EE];
@@ -51,6 +63,7 @@ pub struct Saved {
     views: Stored<Views>,
     progress: Stored<Progress>,
     mine: Stored<Preset>,
+    ident: Stored<Ident>,
     /// By id; changed only by a whole pack.
     packs: Vec<Rc<Pack>>,
     /// ORIGINAL while comparing: no pack on; in memory only.
@@ -70,6 +83,17 @@ struct Progress {
     /// The map's pins the user shows though a pack hides them (SHOW ANYWAY).
     #[serde(skip_serializing_if = "Flags::is_empty")]
     shown: Flags,
+}
+
+impl Progress {
+    /// Every kind of mark, always in this order: what goes over all of them (a merge, a check, a delete) misses none.
+    fn marks(&self) -> [&Flags; 4] {
+        [&self.found, &self.hidden, &self.mine, &self.shown]
+    }
+
+    fn marks_mut(&mut self) -> [&mut Flags; 4] {
+        [&mut self.found, &mut self.hidden, &mut self.mine, &mut self.shown]
+    }
 }
 
 /// A layer of the user's over the map: own categories, groups and pins; its file's name is its id.
@@ -186,24 +210,18 @@ impl Saved {
     /// Map `id`'s state; one without any hides what its source hides by default. The first load of a map takes over
     /// the file older builds kept (blocking, tiny).
     pub fn load(paths: &Paths, id: &Ref, map: &Map) -> Self {
+        gate::wait(id);
         let files = paths.map_files(id);
-        if !files.dir().is_dir()
-            && let Some(full) = paths.unbounded_map_dir(id).filter(|dir| dir.is_dir())
-            && let Err(e) = std::fs::rename(&full, files.dir())
-        {
-            log::warn!("map state folder not moved to its shorter name: {e}");
+        // Kept in memory only: the older file stays for the next load to try again, nothing written over it.
+        if let Err(failed) = take_over(paths, id, &files) {
+            let (e, parts) = *failed;
+            log::warn!("map state not taken over: {e:#}");
+            return Self::memory(parts.unwrap_or_else(|| Parts { view: View::first(map), ..Parts::default() }));
         }
-        if !files.dir().is_dir() {
-            let failed = match legacy::read(&paths.map_state(), id) {
-                Ok(None) => None,
-                Ok(Some(parts)) => legacy::publish(&parts, &files).err().map(|e| (e, parts)),
-                Err(e) => Some((e.into(), Parts { view: View::first(map), ..Parts::default() })),
-            };
-            // Kept in memory only: the older file stays for the next load to try again, nothing written over it.
-            if let Some((e, parts)) = failed {
-                log::warn!("map state not taken over: {e:#}");
-                return Self::memory(parts);
-            }
+        let mut ident = Ident::load(files.ident(), id);
+        // A folder of an older build is named now, not at the next change.
+        if files.dir().is_dir() {
+            ident.flush();
         }
         let first = !files.view().exists();
         let mut view = Stored::<View>::load(files.view());
@@ -211,7 +229,27 @@ impl Saved {
             *view.get_mut() = View::first(map);
         }
         let (views, progress, mine) = (Stored::load(files.views()), Stored::load(files.progress()), Stored::load(files.preset(MINE)));
-        Self { view, views, progress, mine, packs: packs::load(&files, id), original: false }
+        Self { view, views, progress, mine, ident, packs: packs::load(&files, id), original: false }
+    }
+
+    /// Map `id`'s files for a change made with no map at hand, the state of an older build taken over first: none when
+    /// that cannot be, and the map is left to its next load. Blocking.
+    pub(crate) fn open(paths: &Paths, id: &Ref) -> Option<Self> {
+        let files = paths.map_files(id);
+        if let Err(failed) = take_over(paths, id, &files) {
+            log::warn!("map state not taken over: {:#}", failed.0);
+            return None;
+        }
+        let mut saved = Self::read_marks(paths, id);
+        saved.ident = Ident::load(files.ident(), id);
+        Some(saved)
+    }
+
+    /// Writes the marks, records and identity, or says why not: what no board holds is changed with this.
+    pub fn commit(&mut self) -> anyhow::Result<()> {
+        self.progress.try_flush()?;
+        self.mine.try_flush()?;
+        self.ident.try_flush()
     }
 
     fn memory(Parts { view, progress, mine }: Parts) -> Self {
@@ -222,13 +260,27 @@ impl Saved {
         saved
     }
 
-    /// Writes what changed (blocking, tiny).
-    pub fn flush(&mut self) {
+    /// What the marks or the records hold has not reached the disk.
+    pub fn unsaved(&self) -> bool {
+        self.progress.unsaved() || self.mine.unsaved()
+    }
+
+    /// Writes what changed (blocking, tiny); whether marks or records reached the disk.
+    pub fn flush(&mut self) -> bool {
+        let before = [self.progress.unsaved(), self.mine.unsaved()];
         // A view before the file naming it as the one on.
         self.views.flush();
         self.view.flush();
         self.progress.flush();
         self.mine.flush();
+        self.ident.flush();
+        // A flush only cleans: what differs was written.
+        before != [self.progress.unsaved(), self.mine.unsaved()]
+    }
+
+    /// What the map is called now, kept for lists that cannot ask its source.
+    pub fn set_title(&mut self, title: &str) {
+        Ident::set_title(&mut self.ident, title);
     }
 
     pub fn view(&self) -> &View {
@@ -342,6 +394,26 @@ impl Saved {
 
     fn touch_pin(&mut self, id: &str, change: impl FnOnce(&mut UserPin)) {
         touch(&mut self.mine.get_mut().pins, id, change);
+    }
+}
+
+/// Moves in what an older build kept for map `id`, when this one has no folder for it (blocking, tiny). An error holds
+/// what was read and not moved, if anything was.
+fn take_over(paths: &Paths, id: &Ref, files: &MapFiles) -> Result<(), Box<(anyhow::Error, Option<Parts>)>> {
+    if !files.dir().is_dir()
+        && let Some(full) = paths.unbounded_map_dir(id).filter(|dir| dir.is_dir())
+        && let Err(e) = std::fs::rename(&full, files.dir())
+    {
+        // Not made again under the short name: that would hide the folder that is there.
+        return Err(Box::new((anyhow::Error::new(e).context("map state folder not moved to its shorter name"), None)));
+    }
+    if files.dir().is_dir() {
+        return Ok(());
+    }
+    match legacy::read(&paths.map_state(), id) {
+        Ok(None) => Ok(()),
+        Ok(Some(parts)) => legacy::publish(&parts, files).map_err(|e| Box::new((e, Some(parts)))),
+        Err(e) => Err(Box::new((e.into(), None))),
     }
 }
 

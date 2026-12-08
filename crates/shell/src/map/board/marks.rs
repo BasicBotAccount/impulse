@@ -60,13 +60,6 @@ impl Board {
         Some(target)
     }
 
-    /// A mark PIN HERE made away from the map, once the map shows: while the board holds its map and it lives.
-    pub fn open_new_mark(&mut self, target: &Target, cx: &mut Context<Self>) {
-        if let Some(id) = target.id().filter(|_| self.holds(target)) {
-            self.show_new(id, true, cx);
-        }
-    }
-
     /// A new mark's card, its name to type over; `bring` moves the camera to it.
     fn show_new(&mut self, id: Rc<str>, bring: bool, cx: &mut Context<Self>) {
         self.select_mark(id, bring, cx);
@@ -84,7 +77,7 @@ impl Board {
         }
         let id = saved.add_pin(at, position, name.into(), group);
         self.recount();
-        self.save();
+        self.save(cx);
         cx.emit(BoardEvent::Filtered);
         if self.open {
             self.show_new(id.clone(), bring, cx);
@@ -106,7 +99,7 @@ impl Board {
             cx.emit(BoardEvent::Selected);
         }
         self.recount();
-        self.save();
+        self.save(cx);
         cx.emit(BoardEvent::MarkDeleted);
         cx.notify();
     }
@@ -181,7 +174,7 @@ impl Board {
         let (Load::Ready(map), None) = (&self.map, pack_of(id)) else { return };
         let map = map.clone();
         self.saved_mut().move_pin(id, at, map.frame.as_ref());
-        self.save();
+        self.save(cx);
         cx.emit(BoardEvent::MarkMoved);
         cx.notify();
     }
@@ -192,7 +185,7 @@ impl Board {
         let (map, id) = (map.clone(), pin.id.clone());
         let Some(frame) = &map.frame else { return };
         self.saved_mut().place_pin(&id, position, frame);
-        self.save();
+        self.save(cx);
         cx.emit(BoardEvent::MarkMoved);
         cx.notify();
     }

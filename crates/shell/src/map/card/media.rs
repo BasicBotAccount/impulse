@@ -3,14 +3,11 @@
 
 use std::{rc::Rc, sync::Arc};
 
-use anyhow::Result;
-use blocking::unblock;
 use client::map::{media, state::UserPin};
 use gpui_kit::{
     AnyElement, App, ClipboardEntry, ClipboardItem, Context, Div, Entity, IntoElement, PathPromptOptions, RenderImage, Role as Aria,
-    Stateful, Task, Window, component::h_flex, div, img, prelude::*, px,
+    Stateful, Window, component::h_flex, div, img, prelude::*, px,
 };
-use image::Frame;
 use tweak_ui::{
     Radius, Role, Text, tokens,
     widgets::{ContextMenu, Item as MenuItem, Pager, Press, Size, Variant, context_menu, control, icon, pressable, text},
@@ -23,27 +20,22 @@ use crate::{
         board::{Attach, Board},
         picture::{fill, picture},
     },
-    ui::{art, assets::Icon, key, text::t},
+    ui::{assets::Icon, key, text::t},
 };
 
 const THUMB: (f32, f32) = (56., 32.);
-// The card's and the strip's copy of a picture: the full one is decoded only for the lightbox.
-const SMALL: u32 = 640;
-const LARGEST: u32 = 16384;
 
 /// The open mark's media as the card draws them, made again when its list changes (the card redraws with each frame
-/// of its clip): its pictures small, decoded off the UI thread.
+/// of its clip); its pictures' small copies are `KeptPictures`'.
 #[derive(Default)]
 pub(super) struct Kept {
     mark: Option<Rc<str>>,
     items: Vec<Item>,
-    _loads: Vec<Task<()>>,
 }
 
 struct Item {
     name: Rc<str>,
     clip: bool,
-    small: Option<Arc<RenderImage>>,
 }
 
 /// The clipboard's pictures and files go to the open mark; text still goes into the field.
@@ -76,39 +68,21 @@ impl Card {
         }
     }
 
-    /// Made again for the open mark (its id and list); a picture no longer in it leaves the atlas.
-    pub(super) fn follow_kept(&mut self, mark: Option<(Rc<str>, Vec<String>)>, cx: &mut Context<Self>) {
-        let old = self.forget_kept();
-        self.stale.extend(old);
-        let Some((id, names)) = mark else { return };
-        let items = names.iter().map(|name| Item { name: name.as_str().into(), clip: media::is_clip(name), small: None });
-        self.kept.items = items.collect();
-        self.kept.mark = Some(id);
-        let pictures: Vec<Rc<str>> = self.kept.items.iter().filter(|item| !item.clip).map(|item| item.name.clone()).collect();
-        self.kept._loads = pictures.into_iter().map(|name| self.load(name, cx)).collect();
+    /// Made again for the open mark (its id and list), `None` for none: its pictures are wanted, and those the window
+    /// draws no more leave it.
+    pub(super) fn follow_kept(&mut self, mark: Option<(Rc<str>, Vec<String>)>, window: &Window, cx: &mut Context<Self>) {
+        self.kept = mark.map_or_else(Kept::default, |(id, names)| {
+            let items = names.iter().map(|name| Item { name: name.as_str().into(), clip: media::is_clip(name) });
+            Kept { mark: Some(id), items: items.collect() }
+        });
+        let (view, at) = (cx.entity_id(), window.window_handle().window_id());
+        let names = self.kept.items.iter().map(|item| item.name.clone()).collect();
+        let gone = self.pictures.update(cx, |pictures, cx| pictures.want(view, at, names, cx));
+        self.stale.extend(gone);
     }
 
-    /// Drops the projection and its loads: its pictures, for the atlas to let go of.
-    pub(super) fn forget_kept(&mut self) -> impl Iterator<Item = Arc<RenderImage>> + use<> {
-        std::mem::take(&mut self.kept).items.into_iter().filter_map(|item| item.small)
-    }
-
-    fn load(&self, name: Rc<str>, cx: &mut Context<Self>) -> Task<()> {
-        let (dir, kept) = (self.media_dir.clone(), name.to_string());
-        cx.spawn(async move |card, cx| {
-            let small = match unblock(move || small(&media::read(&dir, &kept)?)).await {
-                Ok(small) => small,
-                Err(e) => return log::warn!("pin picture not shown: {e:#}"),
-            };
-            card.update(cx, |card, cx| match card.kept.items.iter_mut().find(|item| item.name == name) {
-                Some(item) => {
-                    item.small = Some(small);
-                    cx.notify();
-                }
-                None => card.stale.push(small),
-            })
-            .ok();
-        })
+    fn small(&self, item: &Item, cx: &App) -> Option<Arc<RenderImage>> {
+        self.pictures.read(cx).get(&item.name)
     }
 
     /// The page of the open mark's media that shows: the one picked, else the first.
@@ -137,7 +111,7 @@ impl Card {
     /// `editable`.
     pub(super) fn mark_picture(&self, mark: &UserPin, editable: bool, cx: &Context<Self>) -> Option<Pager> {
         let item = self.shown_item()?;
-        let layer = self.layer(item, !self.lightbox, || item.small.clone().map(|small| fill(img(small), "mark-small")));
+        let layer = self.layer(item, !self.lightbox, || self.small(item, cx).map(|small| fill(img(small), "mark-small")));
         let picture = div().id("mark-picture").h(px(PICTURE)).flex_none().cursor_pointer().child(framed(
             ("mark-pictures", mark.created as usize),
             layer,
@@ -209,9 +183,9 @@ impl Card {
     fn thumb(&self, mark: &UserPin, index: usize, item: &Item, editable: bool, cx: &Context<Self>) -> AnyElement {
         let tk = tokens(cx);
         let (name, picked) = (item.name.clone(), self.shown_item().is_some_and(|shown| shown.name == item.name));
-        let content = match (&item.small, item.clip) {
+        let content = match (self.small(item, cx), item.clip) {
             (_, true) => h_flex().size_full().justify_center().child(icon(Icon::Play.path(), 12., tk.color.text_3)).into_any_element(),
-            (Some(small), _) => fill(img(small.clone()), ("mark-thumb-media", index)),
+            (Some(small), _) => fill(img(small), ("mark-thumb-media", index)),
             (None, _) => div().into_any_element(),
         };
         let thumb = div()
@@ -255,13 +229,4 @@ impl Card {
 fn framed(id: (&'static str, usize), layer: Option<AnyElement>, size: (f32, f32), cx: &App) -> Div {
     let under = div().absolute().size_full().bg(tokens(cx).color.sunken).into_any_element();
     picture(id, under, layer, size)
-}
-
-/// A kept picture at most `SMALL` across.
-fn small(bytes: &[u8]) -> Result<Arc<RenderImage>> {
-    let mut small = art::picture(bytes, LARGEST)?.thumbnail(SMALL, SMALL).into_rgba8();
-    for texel in small.pixels_mut() {
-        texel.0.swap(0, 2);
-    }
-    Ok(Arc::new(RenderImage::new([Frame::new(small)])))
 }

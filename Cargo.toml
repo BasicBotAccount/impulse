@@ -3,7 +3,7 @@ members = ["crates/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.9.0"
+version = "0.10.0"
 edition = "2024"
 publish = false
 
@@ -13,6 +13,7 @@ agent = { path = "crates/agent" }
 capture = { path = "crates/capture" }
 client = { path = "crates/client" }
 disk = { path = "crates/disk" }
+drive = { path = "crates/drive" }
 fetch = { path = "crates/fetch" }
 firewall = { path = "crates/firewall" }
 i18n = { path = "crates/i18n" }
@@ -65,7 +66,6 @@ raw-window-handle = "0.6"
 # GPUI's version: My icons' SVGs are drawn at a size of our choosing.
 resvg = { version = "0.46", default-features = false }
 rustc-hash = "2"
-unicode-segmentation = "1"
 qrcodegen = "1.8"
 roxmltree = "0.21"
 rusty-leveldb = "4.0.2"

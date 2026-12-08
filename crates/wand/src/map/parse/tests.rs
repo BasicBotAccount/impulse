@@ -75,9 +75,9 @@ fn the_frame_lands_on_wands_reference_point() {
 }
 
 #[test]
-fn no_deltas_no_frame_and_no_teleport() {
+fn no_deltas_no_frame_yet_pins_teleport() {
     let map = parse(&response(xyz(), Value::Null)).unwrap().0;
-    assert!(map.frame.is_none() && !map.teleport);
+    assert!(map.frame.is_none() && map.teleport);
     assert_eq!(map.pins[0].position, Some([1., 2., 3.]));
     let broken = json!({"deltas": {"scaleX": 0, "scaleY": 1, "offsetX": 0, "offsetY": 0, "gameCoordsMap": {"x": "x", "y": "y", "z": "z"}}});
     assert!(parse(&response(xyz(), broken)).unwrap().0.frame.is_none());

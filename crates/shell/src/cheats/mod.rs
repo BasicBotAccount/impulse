@@ -16,6 +16,7 @@ use crate::{
     hotkeys::Hotkeys,
     library::{GamePicker, Library, LibraryEvent},
     run::{RunEvent, Runs},
+    settings::ModsChoices,
     trainer::{TrainerEvent, Trainers},
     ui::{flash::flash, input::filter_input, key, text::Texts},
 };
@@ -46,6 +47,8 @@ pub struct CheatList {
     // The press-only button showing its confirmation.
     flashed: Option<(usize, Task<()>)>,
     editor: Option<Entity<CollectionEditor>>,
+    // In the HUD's MODS dock, which frames the list, with what its rows show; on the page, `None`.
+    docked: Option<ModsChoices>,
 }
 
 impl EventEmitter<EditorClosed> for CheatList {}
@@ -86,7 +89,14 @@ impl CheatList {
         .detach();
         let (filter, typed) = filter_input(key::CHEATS_FILTER, window, cx);
         typed.detach();
-        Self { library, trainers, runs, hotkeys, picker, printed: None, filter, menu: None, flashed: None, editor: None }
+        Self { library, trainers, runs, hotkeys, picker, printed: None, filter, menu: None, flashed: None, editor: None, docked: None }
+    }
+
+    pub fn set_docked(&mut self, docked: Option<ModsChoices>, cx: &mut Context<Self>) {
+        if self.docked != docked {
+            self.docked = docked;
+            cx.notify();
+        }
     }
 
     /// Escape: the editor closes first, then the open menu; `false` when neither was open.
@@ -100,6 +110,13 @@ impl CheatList {
             return true;
         }
         false
+    }
+
+    /// Ctrl+F: the filter takes the focus, while the list shows.
+    pub fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.printed.is_some() {
+            self.filter.update(cx, |filter, cx| filter.focus(window, cx));
+        }
     }
 
     /// Closes what belongs to the window it was drawn in.

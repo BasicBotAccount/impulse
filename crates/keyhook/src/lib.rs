@@ -4,6 +4,7 @@
 mod capture;
 mod hook;
 mod key;
+mod lag;
 mod matcher;
 mod mouse;
 

@@ -15,6 +15,7 @@ mod registry;
 pub mod remote;
 pub mod run;
 pub mod storage;
+pub mod sync;
 pub mod trainer;
 
 pub use agent::wine;

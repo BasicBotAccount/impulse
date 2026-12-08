@@ -13,13 +13,13 @@ use tweak_ui::{
 
 use super::{
     Card, PICTURE, pages,
-    parts::{action, badge, foot, found, head, name, named, section, title},
+    parts::{action, badge, foot, found, head, name, named, section, title, track},
 };
 use crate::{
     Load,
     map::{
         CARD_WIDTH,
-        board::Board,
+        board::{Board, Pinned},
         group, kind,
         markers::{MarkerPalette, ink, legible},
         picture::{fill, picture, stand_in},
@@ -130,7 +130,8 @@ impl Card {
             .position
             .filter(|_| board.teleports(map))
             .map(|to| self.teleport(board.running(), move |board, cx| board.teleport(to, cx), cx));
-        Some(self.frame("pin-card", parts.into_iter().flatten(), foot(Some(found), teleport, board.running(), cx), cx))
+        let track = track(board, map, Pinned::Map(pin.id.as_str().into()), cx);
+        Some(self.frame("pin-card", parts.into_iter().flatten(), foot(Some(found), teleport, track, board.running(), cx), cx))
     }
 
     /// HIDE THIS PIN (or SHOW it again; SHOW ANYWAY while a pack hides it, saying who does), HIDE ALL of its group, MAKE

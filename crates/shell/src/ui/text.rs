@@ -162,6 +162,25 @@ pub fn digits(cx: &App, printed: &str) -> String {
     cx.global::<Texts>().digits(printed)
 }
 
+const UNITS: [Key; 5] =
+    [key::RESOURCES_BYTES, key::RESOURCES_KILOBYTES, key::RESOURCES_MEGABYTES, key::RESOURCES_GIGABYTES, key::RESOURCES_TERABYTES];
+
+/// A size worded: the number with the language's marks, the unit from the catalog.
+pub fn sized(cx: &App, bytes: u64) -> SharedString {
+    let (number, unit) = size(bytes);
+    tf(cx, UNITS[unit], &[("size", Arg::Str(&digits(cx, &number)))])
+}
+
+fn size(bytes: u64) -> (String, usize) {
+    let (mut value, mut unit) = (bytes as f64, 0);
+    while value >= 1024. && unit < UNITS.len() - 1 {
+        value /= 1024.;
+        unit += 1;
+    }
+    let number = if unit == 0 || value >= 10. { format!("{value:.0}") } else { format!("{value:.1}") };
+    (number, unit)
+}
+
 /// The app's own message as a `Text`, for what a source would say.
 pub fn app_text(key: Key) -> Text {
     Text::key(&SourceId::app(), key.0)
@@ -207,6 +226,7 @@ fn kind(kind: FailureKind) -> Key {
         FailureKind::Offline => key::FAILURE_OFFLINE,
         FailureKind::NoBrowser => key::FAILURE_NO_BROWSER,
         FailureKind::SignedOut => key::FAILURE_SIGNED_OUT,
+        FailureKind::Full => key::FAILURE_FULL,
         FailureKind::NotFound => key::FAILURE_NOT_FOUND,
         FailureKind::Unsupported => key::FAILURE_UNSUPPORTED,
         FailureKind::SetupNeeded => key::FAILURE_SETUP_NEEDED,
@@ -284,5 +304,14 @@ mod tests {
         assert_eq!(made(28.).as_ref(), "28 mods");
         assert_eq!(made(3.).as_ref(), "3 mods");
         assert_eq!(texts.formatted.borrow().len(), 2);
+    }
+
+    #[test]
+    fn sizes_read_like_a_file_manager() {
+        let sizes = [0, 900, 1536, 5 << 20, 121 << 20, 3 << 30, 2 << 40].map(super::size);
+        assert_eq!(
+            sizes.map(|(number, unit)| (number, unit)),
+            [("0", 0), ("900", 0), ("1.5", 1), ("5.0", 2), ("121", 2), ("3.0", 3), ("2.0", 4)].map(|(n, u)| (n.to_owned(), u))
+        );
     }
 }

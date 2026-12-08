@@ -12,10 +12,13 @@ mod page;
 mod remote;
 mod run;
 mod settings;
+mod sync;
 mod update;
 
 use i18n::Key;
-pub use {about::*, cheats::*, help::*, log_view::*, look::*, map::*, overlay::*, page::*, remote::*, run::*, settings::*, update::*};
+pub use {
+    about::*, cheats::*, help::*, log_view::*, look::*, map::*, overlay::*, page::*, remote::*, run::*, settings::*, sync::*, update::*,
+};
 
 pub const OFF: Key = Key("off");
 pub const ON: Key = Key("on");
@@ -35,6 +38,7 @@ pub const TRAY_QUIT: Key = Key("tray-quit");
 pub const FAILURE_OFFLINE: Key = Key("failure-offline");
 pub const FAILURE_NO_BROWSER: Key = Key("failure-no-browser");
 pub const FAILURE_SIGNED_OUT: Key = Key("failure-signed-out");
+pub const FAILURE_FULL: Key = Key("failure-full");
 pub const FAILURE_NOT_FOUND: Key = Key("failure-not-found");
 pub const FAILURE_UNSUPPORTED: Key = Key("failure-unsupported");
 pub const FAILURE_SETUP_NEEDED: Key = Key("failure-setup-needed");

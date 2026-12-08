@@ -9,6 +9,7 @@ use gpui_kit::{
     px, relative, rgb,
 };
 use i18n::Key;
+use model::Map;
 use tweak_ui::{
     Radius, Role, Text, tokens,
     widgets::{Press, Size, Variant, WithTip, checkbox, clipped, icon, icon_button, keycap, pop, pressable, text, tip},
@@ -16,7 +17,10 @@ use tweak_ui::{
 
 use super::Card;
 use crate::{
-    map::{CARD_WIDTH, CONTROLS, MARGIN, board::Board},
+    map::{
+        CARD_WIDTH, CONTROLS, MARGIN,
+        board::{Board, Pinned},
+    },
     ui::{assets::Icon, key, text::t},
 };
 
@@ -206,11 +210,44 @@ pub(super) fn found(found: bool, cx: &App) -> Stateful<Div> {
         .child(keycap("card-found-key", t(cx, key::MAP_FOUND_KEY), cx).py(px(2.)).line_height(relative(1.2)))
 }
 
-/// FOUND then TELEPORT across what is left, whose tip says why it is off until the game runs; none without either.
-pub(super) fn foot(found: Option<Stateful<Div>>, teleport: Option<Stateful<Div>>, running: bool, cx: &App) -> Option<Div> {
-    let teleport = teleport.map(|button| match running {
+/// TRACK THIS PIN (R), or STOP TRACKING while it is the tracked one; none where the map cannot place the player.
+pub(super) fn track(board: &Board, map: &Map, here: Pinned, cx: &Context<Card>) -> Option<Stateful<Div>> {
+    let tracked = board.route() == Some(&here);
+    let press = move |board: &mut Board, cx: &mut Context<Board>| if tracked { board.untrack(cx) } else { board.track(here.clone(), cx) };
+    board.tracks(map).then(|| track_button(tracked, press, cx))
+}
+
+fn track_button(tracked: bool, press: impl Fn(&mut Board, &mut Context<Board>) + 'static, cx: &Context<Card>) -> Stateful<Div> {
+    let tk = tokens(cx);
+    let name = t(cx, if tracked { key::MAP_ROUTE_STOP_TRACKING } else { key::MAP_ROUTE_TRACK });
+    let (variant, role) = if tracked { (Variant::Soft, Role::Accent) } else { (Variant::Outline, Role::Neutral) };
+    let ink = if tracked { tk.color.accent.ink } else { tk.color.text_2 };
+    pressable("card-track", name.clone(), variant, role, Size::Sm, cx)
+        .keeps_focus()
+        .min_w_0()
+        .aria_toggled(if tracked { Toggled::True } else { Toggled::False })
+        .child(icon(Icon::Navigation.path(), 13., ink))
+        .child(clipped("card-track-label", Text::Label, name).flex_1().min_w_0())
+        .child(keycap("card-track-key", t(cx, key::MAP_ROUTE_TRACK_KEY), cx).py(px(2.)).line_height(relative(1.2)))
+        .on_press(cx.listener(move |card, _, _, cx| card.board.update(cx, |board, cx| press(board, cx))))
+}
+
+/// FOUND then TELEPORT across what is left, then TRACK under them; the tip of TELEPORT and TRACK says why they are off
+/// until the game runs. None without any.
+pub(super) fn foot(
+    found: Option<Stateful<Div>>,
+    teleport: Option<Stateful<Div>>,
+    track: Option<Stateful<Div>>,
+    running: bool,
+    cx: &App,
+) -> Option<Div> {
+    let off = |button: Stateful<Div>, why: Key| match running {
         true => button.into_any_element(),
-        false => button.tip(tip(t(cx, key::MAP_TELEPORT_OFF))).into_any_element(),
-    });
-    (found.is_some() || teleport.is_some()).then(|| h_flex().gap(tokens(cx).u(2.)).children(found).children(teleport))
+        false => button.tip(tip(t(cx, why))).into_any_element(),
+    };
+    let tk = tokens(cx);
+    let (teleport, track) =
+        (teleport.map(|button| off(button, key::MAP_TELEPORT_OFF)), track.map(|button| off(button, key::MAP_ROUTE_OFF)));
+    let first = (found.is_some() || teleport.is_some()).then(|| h_flex().gap(tk.u(2.)).children(found).children(teleport));
+    (first.is_some() || track.is_some()).then(|| v_flex().gap(tk.u(2.)).children(first).children(track))
 }

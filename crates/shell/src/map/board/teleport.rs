@@ -5,7 +5,7 @@ use client::map::state::UserPin;
 use gpui_kit::Context;
 use model::{Map, Point};
 
-use super::{Board, BoardEvent, plane};
+use super::{Board, BoardEvent, Pinned, plane};
 use crate::Load;
 
 /// What the open game's trainer can do, known before it runs.
@@ -34,6 +34,11 @@ impl Board {
     /// Whether the trainer teleports on `map`, running or not.
     pub fn teleports(&self, map: &Map) -> bool {
         self.abilities().teleport && map.teleport
+    }
+
+    /// Whether TELEPORT HEIGHT raises a teleport on `map`: only a frame names the up axis.
+    pub fn lifts(&self, map: &Map) -> bool {
+        self.teleports(map) && map.frame.is_some()
     }
 
     /// A run's own, the minimap's board knowing no other.
@@ -93,6 +98,36 @@ impl Board {
         }
     }
 
+    /// Whether the pin named by `pin` can be teleported to now.
+    pub fn can_teleport_to_pin(&self, pin: &Pinned) -> bool {
+        let Load::Ready(map) = &self.map else { return false };
+        match pin {
+            Pinned::Map(_) => self.map_pin_teleport(map, pin).is_some(),
+            Pinned::Mine(id) => self.saved.pin(id).is_some_and(|mark| self.can_teleport_to_mark(map, mark)),
+        }
+    }
+
+    /// To the pin named by `pin`, as its card's TELEPORT would.
+    pub fn teleport_to_pin(&mut self, pin: &Pinned, cx: &mut Context<Self>) {
+        let Load::Ready(map) = &self.map else { return };
+        match pin {
+            Pinned::Map(_) => {
+                if let Some(to) = self.map_pin_teleport(map, pin) {
+                    self.teleport(to, cx);
+                }
+            }
+            Pinned::Mine(id) => {
+                if self.can_teleport_to_pin(pin) {
+                    self.teleport_to_mark(id, cx);
+                }
+            }
+        }
+    }
+
+    fn map_pin_teleport(&self, map: &Map, pin: &Pinned) -> Option<[f64; 3]> {
+        self.pin_teleport(map, pin.index(map)?)
+    }
+
     /// T: to the open card's pin or mark, as its TELEPORT would.
     pub fn teleport_to_selected(&mut self, cx: &mut Context<Self>) {
         let Load::Ready(map) = &self.map else { return };
@@ -105,18 +140,19 @@ impl Board {
         }
     }
 
-    /// Moves the player to a height the map gives, raised by the lift.
+    /// Moves the player to a height the map gives, raised by the lift where the map knows which way is up.
     pub fn teleport(&mut self, to: [f64; 3], cx: &mut Context<Self>) {
-        // A map teleports only with a frame.
         let Load::Ready(map) = &self.map else { return };
-        let Some(frame) = &map.frame else { return };
-        self.teleport_exact(frame.raised(to, self.lift), cx);
+        let to = map.frame.as_ref().map_or(to, |frame| frame.raised(to, self.lift));
+        self.teleport_exact(to, cx);
     }
 
     /// Moves the player to where a player stood: no lift.
     fn teleport_exact(&mut self, to: [f64; 3], cx: &mut Context<Self>) {
         let Some(run) = &self.run else { return };
         let session = run.session.clone();
+        // The tracker's, fresher than this board's while another board asks for fixes.
+        let from = run.tracker.as_ref().and_then(|tracker| tracker.read(cx).last()).filter(|fix| fix.height).map(|fix| fix.position);
         self.note = None;
         cx.spawn(async move |board, cx| {
             let moved = session.teleport(to).await;
@@ -126,7 +162,7 @@ impl Board {
             board
                 .update(cx, |board, cx| {
                     if moved.is_ok() {
-                        cx.emit(BoardEvent::Teleported { to });
+                        cx.emit(BoardEvent::Teleported { to, from });
                     }
                     board.note = moved.err();
                     cx.notify();

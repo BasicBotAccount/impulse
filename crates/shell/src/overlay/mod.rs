@@ -11,8 +11,13 @@ mod hud;
 mod in_game;
 mod inside;
 mod keys;
+mod layout;
+mod notes;
+mod over;
 mod settings;
 mod shot;
+mod toast;
+mod track;
 mod unavailable;
 mod warning;
 mod wine;
@@ -20,22 +25,19 @@ mod wine;
 use std::{
     iter,
     sync::{Arc, Mutex, PoisonError},
-    time::Duration,
 };
 
 use anyhow::Result;
 use blocking::unblock;
 pub use caps::{overlay_hotkey, pin_caps};
 use futures::{StreamExt, channel::mpsc};
-use gpui_kit::{
-    App, AppContext as _, AsyncWindowContext, Context, Entity, EventEmitter, Styled, Task, WeakEntity, Window, WindowBackgroundAppearance,
-    base::Root as Surface, transparent_black,
-};
+use gpui_kit::{App, AppContext as _, AsyncWindowContext, Context, Entity, EventEmitter, Task, WeakEntity, Window};
 pub use hud::{Entered, Hud, bind_keys};
 pub use in_game::InGame;
 use in_game::InGameEvent;
 use keyhook::{Key, Trigger};
 use keys::{Keys, Slot};
+use over::{enter, fullscreen, leave, see_through, update_layer};
 pub use settings::OverlaySettings;
 use topmost::{Away, Watch};
 use unavailable::Unavailable;
@@ -48,10 +50,6 @@ use crate::{
     run::{RunEvent, Runs},
     settings::Settings,
 };
-
-// GPUI switches fullscreen in a task of its own: how often and how long to look for it.
-const TICK: Duration = Duration::from_millis(8);
-const TRIES: usize = 60;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -248,6 +246,11 @@ impl Layer {
         let _ = self.asks.unbounded_send(Ask::Enter);
     }
 
+    /// As `slot`'s key: a click that does what it does.
+    pub fn press(&self, slot: Slot) {
+        let _ = self.asks.unbounded_send(Ask::Extra(slot));
+    }
+
     /// The live game's overlay is OFF.
     pub fn off(&self, cx: &App) -> bool {
         self.in_game.read(cx).off()
@@ -412,88 +415,6 @@ async fn switch(layer: WeakEntity<Layer>, hwnd: isize, mut asked: mpsc::Unbounde
         }
         let front = topmost::foreground();
         layer.update(cx, |layer, cx| layer.seen(front, cx))?;
-    }
-    Ok(())
-}
-
-/// Inside the game's frame where its canvas draws (`size`: the frame it draws in), else over the game.
-async fn enter(layer: &WeakEntity<Layer>, hwnd: isize, game: isize, size: Option<(u32, u32)>, cx: &mut AsyncWindowContext) -> Result<()> {
-    if let Some(size) = size {
-        layer.update(cx, |layer, _| layer.waiting = false)?;
-        return inside::enter(layer, hwnd, game, size, cx).await;
-    }
-    if client::wine() {
-        return wine::enter(layer, hwnd, cx).await;
-    }
-    // Asked before our window covers the game: it would change the answer.
-    let exclusive = topmost::exclusive(game);
-    topmost::cloak(hwnd, true);
-    // Fullscreen saves the window's rect for the way back, and a minimized or hidden one has none: put back on the way out.
-    let away = topmost::restore(hwnd);
-    layer.update_in(cx, |layer, window, cx| {
-        layer.exclusive = exclusive;
-        layer.turn(Mode::Over { game, inside: false, away }, window, cx);
-    })?;
-    // Raised before GPUI's fullscreen, the layer's rect would be saved for the way back.
-    fullscreen(true, cx).await?;
-    // A HUD without the input would look open while the keys go to the game.
-    if !topmost::raise(hwnd, game) {
-        log::warn!("the overlay did not get the input");
-        return leave(layer, hwnd, game, None, away, cx).await;
-    }
-    reveal(hwnd, cx).await
-}
-
-/// Back to the window, right behind `below`: the window now in front, with the overlay `armed` for the game,
-/// or the game itself, which gets the input back. A window hidden in the tray or minimized before (`away`) goes back so.
-async fn leave(
-    layer: &WeakEntity<Layer>,
-    hwnd: isize,
-    below: isize,
-    armed: Option<isize>,
-    away: Away,
-    cx: &mut AsyncWindowContext,
-) -> Result<()> {
-    topmost::cloak(hwnd, true);
-    topmost::lower(hwnd, Some(below));
-    layer.update_in(cx, |layer, window, cx| {
-        layer.exclusive = false;
-        layer.turn(Mode::Window { armed }, window, cx);
-        // The HUD's minimap is due as the window goes: told after the reveal, it would show a gap.
-        if armed.is_none() {
-            layer.seen(Some(below), cx);
-        }
-    })?;
-    fullscreen(false, cx).await?;
-    if armed.is_none() {
-        topmost::give_back(below);
-    }
-    if away != Away::Shown {
-        topmost::put_away(hwnd, away);
-        topmost::cloak(hwnd, false);
-        return Ok(());
-    }
-    reveal(hwnd, cx).await
-}
-
-/// Over the game the window draws only the overlay. `Surface` paints the theme's background under the content.
-fn see_through(on: bool, window: &mut Window, cx: &mut App) {
-    window.set_background_appearance(match on {
-        true => WindowBackgroundAppearance::Transparent,
-        false => WindowBackgroundAppearance::Opaque,
-    });
-    Surface::update(window, cx, |surface, _, cx| {
-        surface.style().background = on.then(|| transparent_black().into());
-        cx.notify();
-    });
-}
-
-async fn fullscreen(on: bool, cx: &mut AsyncWindowContext) -> Result<()> {
-    for _ in 0..TRIES {
-        if cx.update(|window, _| window.is_fullscreen())? == on {
-            break;
-        }
-        cx.background_executor().timer(TICK).await;
     }
     Ok(())
 }

@@ -5,25 +5,26 @@ mod board;
 mod card;
 mod groups;
 mod icons;
+mod kept;
 mod keys;
 mod link;
 mod live;
 mod maps;
 mod markers;
 mod more;
+mod nearby;
 mod packs;
 mod panel;
 mod picture;
+mod player;
+mod reading;
 mod sidebar;
 mod stage;
 mod titles;
 mod views;
+mod words;
 
-use client::{
-    map::state::{Imported, Layers},
-    media::Media,
-    storage::Paths,
-};
+use client::{map::state::Imported, media::Media, storage::Paths};
 use gpui_kit::{
     AnyView, App, Context, Entity, EventEmitter, FocusHandle, IntoElement, Render, StyleRefinement, Window,
     component::{h_flex, v_flex},
@@ -32,8 +33,7 @@ use gpui_kit::{
     px,
 };
 use i18n::Arg;
-use model::{Group, Map, MapOffer, Pin, Ref, Region};
-use rustc_hash::FxHashSet;
+use model::{MapOffer, Ref};
 use tweak_ui::{
     Role, Text, tokens,
     widgets::{Edge, Press, Size, Toasts, Variant, bar, button, icon, icon_button, note, text, toast, toggle},
@@ -48,20 +48,26 @@ use crate::{
         text::{failed, t, tf},
     },
 };
+pub use board::Spot;
 use board::{Board, BoardEvent};
 use card::Card;
+pub use kept::KeptPictures;
 pub use keys::bind_keys;
 use keys::{CONTEXT, CloseMap, FindPlace, NextMedia, PreviousMedia, ToggleSidebar};
 pub use link::TitlePicker;
-pub use live::LiveMap;
-pub use maps::{Maps, MapsEvent, NewPin};
+pub use live::{LiveMap, Tracking, Walked};
+pub use maps::{Maps, MapsEvent, Went};
 use more::{More, TourAsked};
+pub use nearby::{Face, Nearby, Picture};
 use packs::CompareBar;
 use panel::{linkable, linked, unlink};
 pub use panel::{map_panel, paneled};
+pub use picture::{faint, fill, picture};
+pub use reading::reading;
 use sidebar::Sidebar;
 use stage::Stage;
 use views::Reminder;
+use words::{axis, decimal, group, kind, named_regions, plain, position_text, whole};
 
 const CARD_WIDTH: f32 = 340.;
 // Between the map's edges and what floats over it.
@@ -102,12 +108,13 @@ pub struct MapView {
 }
 
 impl MapView {
-    /// `pin_caps`: PIN HERE's and WITH A SHOT's hotkey caps, for `⋯`.
+    /// `pin_caps`: PIN HERE's and WITH A SHOT's hotkey caps, for `⋯`; `beside`: what stands by the stage's readout.
     pub fn new(
         maps: Entity<Maps>,
         library: &Entity<Library>,
         paths: &Paths,
         pin_caps: [AnyView; 2],
+        beside: AnyView,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -135,7 +142,7 @@ impl MapView {
         // What the map did where no view shows it.
         cx.subscribe_in(&board, window, |_, _, event: &BoardEvent, window, cx| {
             let note = match event {
-                BoardEvent::Teleported { to } => toast(t(cx, key::MAP_TELEPORTED)).description(position_text(*to, whole, cx)),
+                BoardEvent::Teleported { to, .. } => toast(t(cx, key::MAP_TELEPORTED)).description(position_text(*to, whole, cx)),
                 BoardEvent::MarkDeleted => toast(t(cx, key::MAP_PIN_DELETED)),
                 _ => return,
             };
@@ -147,10 +154,10 @@ impl MapView {
         let focus = cx.focus_handle();
         let more = cx.new(|cx| More::new(maps.clone(), pin_caps, focus.clone(), window, cx));
         cx.subscribe(&more, |_, _, _: &TourAsked, cx| cx.emit(MapEvent::Tour)).detach();
-        let stage = cx.new(|cx| Stage::new(board.clone(), Media::Tiles.dir(paths), more.clone(), cx));
+        let stage = cx.new(|cx| Stage::new(board.clone(), Media::Tiles.dir(paths), more.clone(), beside, cx));
         cx.subscribe_in(&maps, window, |view, _, event: &MapsEvent, window, cx| match event {
             MapsEvent::Retile => view.stage.update(cx, |stage, cx| stage.retile(cx)),
-            MapsEvent::PinWithShot => {}
+            MapsEvent::PinWithShot | MapsEvent::Teleported { .. } | MapsEvent::Found(_) | MapsEvent::Pinned { .. } | MapsEvent::Edited => {}
             MapsEvent::Imported(result) => {
                 let note = match result {
                     Ok(Imported { found, added, updated }) => {
@@ -167,7 +174,8 @@ impl MapView {
         })
         .detach();
         let sidebar = cx.new(|cx| Sidebar::new(maps.clone(), window, cx));
-        let card = cx.new(|cx| Card::new(board.clone(), Media::Videos.dir(paths), paths.map_media(), window, cx));
+        let card = cx
+            .new(|cx| Card::new(board.clone(), maps.read(cx).pictures().clone(), Media::Videos.dir(paths), paths.map_media(), window, cx));
         let reminder = cx.new(|cx| Reminder::new(board.clone(), focus.clone(), cx));
         let compare = cx.new(|cx| CompareBar::new(board.clone(), focus.clone(), cx));
         let linker = cx.new(|cx| TitlePicker::new(maps.clone(), library.clone(), cx));
@@ -224,6 +232,7 @@ impl MapView {
     pub fn set_docked(&mut self, docked: bool, cx: &mut Context<Self>) {
         self.docked = docked;
         self.more.update(cx, |more, cx| more.set_docked(docked, cx));
+        self.stage.update(cx, |stage, cx| stage.set_docked(docked, cx));
         cx.notify();
     }
 
@@ -364,80 +373,6 @@ impl Render for Minimap {
     }
 }
 
-/// A game position: X, Y and Z, each as `number` writes it.
-fn position_text(position: [f64; 3], number: fn(f64) -> String, cx: &App) -> String {
-    let [ax, ay, az] = key::MAP_AXES.map(|axis| t(cx, axis));
-    let [x, y, z] = position.map(number);
-    format!("{ax} {x}  {ay} {y}  {az} {z}")
-}
-
-/// As the map prints a position.
-fn whole(value: f64) -> String {
-    format!("{value:.0}")
-}
-
-/// As typed: two decimals at most, no trailing zeros.
-fn axis(value: f64) -> String {
-    let text = format!("{value:.2}");
-    text.trim_end_matches('0').trim_end_matches('.').to_owned()
-}
-
-/// A typed number, `,` as the decimal point too; never infinite.
-fn decimal(typed: &str) -> Option<f64> {
-    typed.trim().replace(',', ".").parse::<f64>().ok().filter(|value| value.is_finite())
-}
-
-fn group<'a>(map: &'a Map, pin: &Pin) -> &'a Group {
-    &map.categories[pin.group.0].groups[pin.group.1]
-}
-
-/// `Category / Group` of a group by its category and place in it.
-fn kind(layers: &Layers, (category, group): (usize, usize)) -> String {
-    let category = &layers.categories[category];
-    format!("{} / {}", category.name, category.groups[group].name)
-}
-
-/// The map's named regions, one per name (a region in parts): its first part and the ids of all.
-fn named_regions(map: &Map) -> Vec<(&Region, Vec<String>)> {
-    let mut seen = FxHashSet::default();
-    let parts = |name: &str| map.regions.iter().filter(|part| part.name == name).map(|part| part.id.clone()).collect();
-    map.regions
-        .iter()
-        .filter(|region| !region.name.is_empty() && seen.insert(region.name.as_str()))
-        .map(|region| (region, parts(&region.name)))
-        .collect()
-}
-
-/// The first paragraph of markdown as plain text.
-fn plain(markdown: &str) -> String {
-    let mut rest = markdown.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
-    // Links keep their text.
-    let mut text = String::new();
-    while let Some(at) = rest.find("](") {
-        text.push_str(&rest[..at]);
-        rest = closing(&rest[at + 1..]).map_or("", |end| &rest[at + end + 2..]);
-    }
-    text.push_str(rest);
-    // An underscore between letters is the text's own (`red_key`); one at a word's edge marks emphasis.
-    let chars: Vec<char> = text.chars().collect();
-    let inner = |at: usize| at > 0 && chars[at - 1].is_alphanumeric() && chars.get(at + 1).is_some_and(|next| next.is_alphanumeric());
-    let kept = chars.iter().enumerate().filter(|&(at, &c)| if c == '_' { inner(at) } else { !"*#>`[".contains(c) });
-    kept.map(|(_, c)| c).collect::<String>().trim().to_owned()
-}
-
-/// The `)` closing the `(` that `text` starts with, past pairs inside it.
-fn closing(text: &str) -> Option<usize> {
-    let mut depth = 0;
-    text.char_indices().find_map(|(at, c)| {
-        match c {
-            '(' => depth += 1,
-            ')' => depth -= 1,
-            _ => {}
-        }
-        (depth == 0).then_some(at)
-    })
-}
-
 impl Render for MapView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sidebar =
@@ -463,21 +398,5 @@ impl Render for MapView {
             .on_action(cx.listener(|view, _: &NextMedia, _, cx| view.card.update(cx, |card, cx| card.turn(true, cx))))
             .child(self.toolbar(cx))
             .child(h_flex().flex_1().min_h_0().items_start().children(sidebar).child(map))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn plain_text_keeps_what_links_say() {
-        assert_eq!(
-            super::plain(
-                "
-**Read** [Fallout](https://w/Fallout_(series)) or [Gate](pin:a).
-More"
-            ),
-            "Read Fallout or Gate."
-        );
-        assert_eq!(super::plain("Use the red_key, _not_ this"), "Use the red_key, not this");
     }
 }

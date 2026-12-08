@@ -83,9 +83,7 @@ struct Running {
 
 impl Drop for Input {
     fn drop(&mut self) {
-        if let Some(running) = self.hook.take() {
-            unblock(move || drop(running)).detach();
-        }
+        self.stop();
     }
 }
 
@@ -187,22 +185,9 @@ impl Input {
     /// while a chord or the capture needs it.
     fn sync(&mut self, cx: &mut Context<Self>) {
         if !self.wanted() {
-            self.generation += 1;
-            self.starting = None;
-            if let Some(running) = self.hook.take() {
-                unblock(move || drop(running)).detach();
-            }
-            return;
+            return self.stop();
         }
-        let mouse = self.capture.is_some()
-            || self.bound.iter().flatten().any(|(trigger, ..)| matches!(trigger, Trigger::Chord(chord) if chord.uses_mouse()));
-        let bound = self.bound.iter().flatten();
-        let config = Config {
-            bound: bound
-                .map(|(trigger, scope, action)| (*trigger, Binding { action: (*scope, action.clone()), block: *scope == Scope::Hud }))
-                .collect(),
-            capture: self.capture.clone(),
-        };
+        let (config, mouse) = (self.config(), self.mouse());
         if let Some(running) = &mut self.hook {
             let _ = running.configs.send(config);
             if running.mouse != mouse {
@@ -218,6 +203,36 @@ impl Input {
             starting.mouse = mouse;
             return;
         }
+        self.start(config, mouse, cx);
+    }
+
+    /// A hook on its way is dropped as it comes; a running one ends off this thread (its thread is joined).
+    fn stop(&mut self) {
+        self.generation += 1;
+        self.starting = None;
+        if let Some(running) = self.hook.take() {
+            unblock(move || drop(running)).detach();
+        }
+    }
+
+    fn mouse(&self) -> bool {
+        self.capture.is_some()
+            || self.bound.iter().flatten().any(|(trigger, ..)| matches!(trigger, Trigger::Chord(chord) if chord.uses_mouse()))
+    }
+
+    /// Every owner's bindings and the capture, for the hook thread.
+    fn config(&self) -> Config {
+        let bound = self.bound.iter().flatten();
+        Config {
+            bound: bound
+                .map(|(trigger, scope, action)| (*trigger, Binding { action: (*scope, action.clone()), block: *scope == Scope::Hud }))
+                .collect(),
+            capture: self.capture.clone(),
+        }
+    }
+
+    /// Starts the hook off this thread; it is taken in only while it is still wanted, with the mouse as asked by then.
+    fn start(&mut self, config: Config, mouse: bool, cx: &mut Context<Self>) {
         self.generation += 1;
         let generation = self.generation;
         let (configs, received) = sync::channel();

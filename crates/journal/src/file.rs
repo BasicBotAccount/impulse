@@ -33,6 +33,13 @@ impl Sink {
         Ok(())
     }
 
+    /// The open handle appends at the new end.
+    pub fn clear(&mut self) -> io::Result<()> {
+        clear(&self.dir)?;
+        self.written = 0;
+        Ok(())
+    }
+
     // Keeps one previous file, so the logs never exceed about twice the limit.
     fn rotate(&mut self) -> io::Result<()> {
         fs::rename(self.dir.join(CURRENT), self.dir.join(PREVIOUS))?;
@@ -40,6 +47,13 @@ impl Sink {
         self.written = 0;
         Ok(())
     }
+}
+
+/// Drops the previous file and empties the current one; a missing file is already clear.
+pub fn clear(dir: &Path) -> io::Result<()> {
+    let missing = |result: io::Result<()>| result.or_else(|e| if e.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(e) });
+    missing(fs::remove_file(dir.join(PREVIOUS)))?;
+    missing(OpenOptions::new().write(true).truncate(true).open(dir.join(CURRENT)).map(drop))
 }
 
 fn append(dir: &Path) -> io::Result<File> {
@@ -63,6 +77,21 @@ mod tests {
         assert_eq!(read(CURRENT), "second\n");
         Sink::open(&dir, 10).unwrap().write("third").unwrap();
         assert_eq!(read(CURRENT), "second\nthird\n");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn clear_empties_both_files_and_keeps_writing() {
+        let dir = std::env::temp_dir().join(format!("impulse-log-clear-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut sink = Sink::open(&dir, 10).unwrap();
+        sink.write("first line, over the limit").unwrap();
+        sink.write("second").unwrap();
+        sink.clear().unwrap();
+        assert!(!dir.join(PREVIOUS).exists());
+        assert_eq!(fs::read_to_string(dir.join(CURRENT)).unwrap(), "");
+        sink.write("third").unwrap();
+        assert_eq!(fs::read_to_string(dir.join(CURRENT)).unwrap(), "third\n");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

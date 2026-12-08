@@ -27,6 +27,27 @@ pub(super) fn flip(flags: &mut Flags, id: &str) {
     (flag.on, flag.updated) = (!flag.on, stamp(flag.updated));
 }
 
+/// Takes in the flags `other` holds: the later stamp wins, and `on` at an equal one, so two copies end alike. Whether
+/// anything here changed.
+pub(super) fn merge_flags(flags: &mut Flags, other: &Flags) -> bool {
+    let mut changed = false;
+    for (id, theirs) in other {
+        let wins = |ours: &Flag| (theirs.updated, theirs.on) > (ours.updated, ours.on);
+        if flags.get(id).is_none_or(wins) {
+            flags.insert(id.clone(), *theirs);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Every flag off, stamped: a delete that merges.
+pub(super) fn all_off(flags: &mut Flags) {
+    for flag in flags.values_mut().filter(|flag| flag.on) {
+        (flag.on, flag.updated) = (false, stamp(flag.updated));
+    }
+}
+
 pub(super) fn ids_on(flags: &Flags) -> impl Iterator<Item = &String> {
     flags.iter().filter(|(_, flag)| flag.on).map(|(id, _)| id)
 }
@@ -34,7 +55,7 @@ pub(super) fn ids_on(flags: &Flags) -> impl Iterator<Item = &String> {
 /// Now in milliseconds, and past `previous`: an edit wins over what it changed even when the clock went back.
 pub(super) fn stamp(previous: u64) -> u64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
-    now.max(previous + 1)
+    now.max(previous.saturating_add(1))
 }
 
 /// A record of a layer: kept by id, stamped, deleted as a tombstone.
@@ -65,6 +86,32 @@ macro_rules! record {
 }
 
 record!(OwnCategory, OwnGroup, OwnIcon, UserPin);
+
+/// Takes in the records `other` holds, by id: the later stamp wins, a delete at an equal one, then the larger text,
+/// so two copies end alike. Nothing is removed. Whether anything here changed.
+pub(super) fn merge_records<T: Record + Serialize + Clone>(records: &mut Vec<T>, other: &[T]) -> bool {
+    let mut at: HashMap<String, usize> = records.iter().enumerate().map(|(at, record)| (record.id().to_owned(), at)).collect();
+    let mut changed = false;
+    for theirs in other {
+        match at.get(theirs.id()) {
+            None => {
+                at.insert(theirs.id().to_owned(), records.len());
+                records.push(theirs.clone());
+            }
+            Some(&at) if wins(theirs, &records[at]) => records[at] = theirs.clone(),
+            Some(_) => continue,
+        }
+        changed = true;
+    }
+    changed
+}
+
+/// `merge_records`' order. The text is made only for a tie: a merge compares every record a document shares with ours.
+fn wins<T: Record + Serialize>(theirs: &T, ours: &T) -> bool {
+    let text = |record: &T| serde_json::to_string(record).unwrap_or_default();
+    let stamped = |record: &T| (record.updated(), record.deleted());
+    stamped(theirs).cmp(&stamped(ours)).then_with(|| text(theirs).cmp(&text(ours))).is_gt()
+}
 
 pub(super) fn live<T: Record>(records: &[T]) -> impl DoubleEndedIterator<Item = &T> + Clone {
     records.iter().filter(|record| !record.deleted())

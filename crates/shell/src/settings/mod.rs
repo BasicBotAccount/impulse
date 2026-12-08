@@ -8,6 +8,8 @@ mod fonts;
 mod language;
 mod look;
 mod look_fields;
+mod mods;
+mod toasts;
 mod view;
 
 use std::{
@@ -28,11 +30,12 @@ use client::{
     Registry,
     library::GameId,
     looks::{Looks, Refused},
+    map::nearby,
     storage::{Paths, Stored},
 };
 pub(super) use folders::Folders;
 use folders::Shown;
-pub(super) use view::{Looked, SettingsView, Tabs, label, row};
+pub(super) use view::{Looked, SettingsView, Tabs, entry, entry_with, label, row};
 
 use super::{
     sources::{Sources, SourcesChanged},
@@ -42,6 +45,8 @@ use super::{
     },
 };
 use look::Look;
+pub use mods::ModsChoices;
+pub use toasts::{SHOW_FOR, ToastChoices};
 
 /// The leading item of a sidebar row.
 #[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -137,6 +142,13 @@ pub struct Prefs {
     /// IN-GAME, a new install's default; a mode saved before stays.
     #[serde(skip_serializing_if = "Option::is_none")]
     overlay_in_game: Option<bool>,
+    /// What the HUD's Nearby toast shows and when it goes.
+    pub nearby: nearby::Settings,
+    /// Which notes the overlay shows over the game, and how long.
+    pub toasts: ToastChoices,
+    /// Keeping the maps the same on the user's PCs.
+    pub sync: crate::sync::Choices,
+    pub mods: ModsChoices,
     /// On, Impulse does not look for a new version by itself; CHECK NOW still does.
     pub no_update_check: bool,
     pub update_channel: updater::Channel,

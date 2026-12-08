@@ -1,7 +1,8 @@
 use std::{
     borrow::Cow,
     collections::HashMap,
-    path::Path,
+    fs,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc::SyncSender},
     thread,
     time::{Duration, Instant},
@@ -27,7 +28,7 @@ use wry::{
 
 use super::{Answer, Asked, BRIDGE, Cmd, Request, Response, TURNSTILE_FRAME, offline};
 use crate::{
-    install,
+    binary, install,
     texts::{PROBE_FAILED, PROBE_OK, text},
 };
 
@@ -268,12 +269,11 @@ fn build_retrying(data_dir: &Path, target: &EventLoopWindowTarget<Cmd>, proxy: E
 
 // COM: WebViewBuilder::build runs CoInitializeEx(STA) on this thread, and tao skips OLE with drag and drop off.
 fn build(data_dir: &Path, target: &EventLoopWindowTarget<Cmd>, proxy: EventLoopProxy<Cmd>, pending: Pending) -> Result<Bridge> {
-    // Written for each build: a page removed since the last one would never load.
-    disk::replace(&data_dir.join("bridge.html"), BRIDGE.as_bytes())?;
+    let file = bridge_file(data_dir)?;
     // Seen only when Cloudflare asks for a click.
     let window = WindowBuilder::new().with_title("Impulse").with_visible(false).with_drag_and_drop(false).build(target)?;
     let mut context = WebContext::new(Some(data_dir.join(super::PROFILE)));
-    let url = Url::from_file_path(data_dir.join("bridge.html")).map_err(|()| anyhow!("data dir is not an absolute path"))?;
+    let url = Url::from_file_path(file).map_err(|()| anyhow!("data dir is not an absolute path"))?;
     let page = url.clone();
     // Only our page runs here: what it posts is trusted.
     let webview = WebViewBuilder::new_with_web_context(&mut context)
@@ -296,6 +296,22 @@ fn build(data_dir: &Path, target: &EventLoopWindowTarget<Cmd>, proxy: EventLoopP
     }
     webview.load_url(url.as_str())?;
     Ok((webview, context, window))
+}
+
+// Named by its content and never rewritten: some machines deny replacing a file there. Checked on every build, so
+// a removed page comes back.
+fn bridge_file(data_dir: &Path) -> Result<PathBuf> {
+    let file = data_dir.join(format!("bridge-{}.html", &binary::sha256(BRIDGE.as_bytes())[..16]));
+    if !file.exists() {
+        disk::replace(&file, BRIDGE.as_bytes())?;
+        for old in fs::read_dir(data_dir).into_iter().flatten().flatten().map(|entry| entry.path()) {
+            let name = old.file_name().unwrap_or_default().to_string_lossy();
+            if name.starts_with("bridge") && name.ends_with(".html") && old != file {
+                let _ = fs::remove_file(&old);
+            }
+        }
+    }
+    Ok(file)
 }
 
 fn same_page(uri: &str, page: &Url) -> bool {
@@ -392,6 +408,22 @@ mod tests {
         let page = Url::parse("file:///C:/Users/a/bridge.html").unwrap();
         assert!(same_page("file:///C:/Users/a/bridge.html", &page) && same_page("file:///c:/Users/a/bridge.html", &page));
         assert!(!same_page("https://example.com/", &page) && !same_page("file:///C:/Users/a/other.html", &page));
+    }
+
+    #[test]
+    fn the_bridge_page_is_named_by_its_content_and_older_pages_go() {
+        let dir = std::env::temp_dir().join(format!("impulse-bridge-page-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for old in ["bridge.html", "bridge-0.html", "session.bin"] {
+            fs::write(dir.join(old), b"old").unwrap();
+        }
+        let file = bridge_file(&dir).unwrap();
+        assert_eq!((bridge_file(&dir).unwrap(), fs::read_to_string(&file).unwrap()), (file.clone(), BRIDGE.to_owned()));
+        let mut names: Vec<_> = fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        assert_eq!(names, [file.file_name().unwrap().to_owned(), "session.bin".into()]);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

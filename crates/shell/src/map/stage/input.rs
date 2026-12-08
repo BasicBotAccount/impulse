@@ -1,20 +1,24 @@
-use std::{rc::Rc, time::Duration};
+use std::{f64::consts::PI, rc::Rc, time::Duration};
 
 use client::map::state::pack_of;
 use gpui_kit::{
-    App, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollEvent, Stateful, Task, Window, prelude::*, px,
+    App, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollEvent, Stateful, Task, Window, prelude::*,
+    px,
 };
 use model::{Map, Point};
 
 use super::{
-    Drag, Menu, Moving, Stage,
+    Stage,
     camera::{Camera, Pixel},
     marks::drawn_at,
+    overlays::Menu,
     pins,
 };
 use crate::{
     Load,
-    map::keys::{Follow, MarkFound, PanDown, PanLeft, PanRight, PanUp, TeleportSelected, ZoomIn, ZoomOut},
+    map::keys::{
+        Follow, MarkFound, North, PanDown, PanLeft, PanRight, PanUp, TeleportSelected, TrackSelected, TurnLeft, TurnRight, ZoomIn, ZoomOut,
+    },
 };
 
 // Zoom levels per wheel line.
@@ -26,7 +30,34 @@ const GROUP_ZOOM: f64 = 2.5;
 pub(super) const KEY_ZOOM: f64 = 2.;
 // View pixels an arrow key moves the map.
 const KEY_PAN: f64 = 120.;
+// A key's turn, and a Ctrl drag's across the whole view.
+const KEY_TURN: f64 = PI / 12.;
+const DRAG_TURN: f64 = PI;
+// A turn left this close to north settles on it.
+const NORTH_SNAP: f64 = 7. * PI / 180.;
 const CHIP_DELAY: Duration = Duration::from_millis(500);
+
+pub(super) struct Drag {
+    pub button: MouseButton,
+    pub last: gpui_kit::Point<Pixels>,
+    pub moved: bool,
+    pub grip: Grip,
+}
+
+/// What a press drags: the map, its turn (Ctrl or the middle button) or one of the user's pins (Alt on it).
+pub(super) enum Grip {
+    Pan,
+    Turn,
+    Pin(Moving),
+}
+
+/// A pin of the user's on its way: its tip keeps its offset from the cursor on the view, under a moving camera too.
+pub(super) struct Moving {
+    pub id: Rc<str>,
+    // On the window: the stage may move under it.
+    pub cursor: gpui_kit::Point<Pixels>,
+    pub grab: Pixel,
+}
 
 impl Stage {
     pub(super) fn key_zoom(&mut self, factor: f64, cx: &mut Context<Self>) {
@@ -57,12 +88,17 @@ impl Stage {
             .on_action(cx.listener(|stage, _: &PanRight, _, cx| stage.key_pan((-KEY_PAN, 0.), cx)))
             .on_action(cx.listener(|stage, _: &PanUp, _, cx| stage.key_pan((0., KEY_PAN), cx)))
             .on_action(cx.listener(|stage, _: &PanDown, _, cx| stage.key_pan((0., -KEY_PAN), cx)))
+            .on_action(cx.listener(|stage, _: &TurnLeft, _, cx| stage.turn_by(-KEY_TURN, cx)))
+            .on_action(cx.listener(|stage, _: &TurnRight, _, cx| stage.turn_by(KEY_TURN, cx)))
+            .on_action(cx.listener(|stage, _: &North, _, cx| stage.turn_to(0., cx)))
             .on_action(cx.listener(|stage, _: &Follow, _, cx| stage.toggle_follow(cx)))
             .on_action(cx.listener(|stage, _: &MarkFound, _, cx| stage.board.update(cx, |board, cx| board.toggle_selected_found(cx))))
             .on_action(cx.listener(|stage, _: &TeleportSelected, _, cx| stage.board.update(cx, |board, cx| board.teleport_to_selected(cx))))
+            .on_action(cx.listener(|stage, _: &TrackSelected, _, cx| stage.board.update(cx, |board, cx| board.track_selected(cx))))
             .on_scroll(cx.listener(|stage, event, _, cx| stage.wheel(event, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::pressed))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::pressed_right))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::pressed_middle))
     }
 
     fn wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
@@ -85,11 +121,24 @@ impl Stage {
             let (id, tip) = self.hit_mark_at(&camera, pixel, cx).filter(|(id, _)| pack_of(id).is_none())?;
             Some(Moving { id, cursor: event.position, grab: (tip.0 - pixel.0, tip.1 - pixel.1) })
         });
-        if event.click_count == 2 && moving.is_none() {
+        let grip = match moving {
+            Some(moving) => Grip::Pin(moving),
+            None if event.modifiers.control => Grip::Turn,
+            None => Grip::Pan,
+        };
+        if event.click_count == 2 && matches!(grip, Grip::Pan) {
             self.zoom(GROUP_ZOOM, pixel, cx);
             return;
         }
-        self.drag = Some(Drag { last: event.position, moved: false, moving });
+        self.drag = Some(Drag { button: MouseButton::Left, last: event.position, moved: false, grip });
+        cx.notify();
+    }
+
+    /// The middle button turns the map as Ctrl with the left does.
+    fn pressed_middle(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+        (self.shown.target, self.menu) = (None, Menu::Closed);
+        self.drag = Some(Drag { button: MouseButton::Middle, last: event.position, moved: false, grip: Grip::Turn });
         cx.notify();
     }
 
@@ -116,7 +165,7 @@ impl Stage {
         let pixel = self.pixel(event.position);
         if let Some(drag) = &mut self.drag {
             // Released outside the window: the up never came.
-            if event.pressed_button != Some(MouseButton::Left) {
+            if event.pressed_button != Some(drag.button) {
                 self.drag = None;
                 cx.notify();
                 return;
@@ -125,13 +174,19 @@ impl Stage {
             drag.moved |= by.x.abs().max(by.y.abs()) > px(CLICK_SLACK);
             if drag.moved {
                 drag.last = event.position;
-                if let Some(moving) = &mut drag.moving {
-                    moving.cursor = event.position;
+                let turning = match &mut drag.grip {
+                    Grip::Pin(moving) => {
+                        moving.cursor = event.position;
+                        return cx.notify();
+                    }
+                    grip => matches!(grip, Grip::Turn),
+                };
+                if turning {
+                    self.hand_turn(self.across(by.x), cx);
+                } else {
+                    self.hand_pan((by.x.into(), by.y.into()));
                     cx.notify();
-                    return;
                 }
-                self.hand_pan((by.x.into(), by.y.into()));
-                cx.notify();
             }
             return;
         }
@@ -180,7 +235,7 @@ impl Stage {
     }
 
     pub(super) fn released(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
-        if event.button != MouseButton::Left {
+        if self.drag.as_ref().is_none_or(|drag| drag.button != event.button) {
             return;
         }
         let Some(drag) = self.drag.take() else { return };
@@ -188,16 +243,33 @@ impl Stage {
         let (pixel, by) = (self.pixel(event.position), event.position - drag.last);
         // The last move may come short of the release.
         if drag.moved || by.x.abs().max(by.y.abs()) > px(CLICK_SLACK) {
-            if let Some(mut moving) = drag.moving {
-                moving.cursor = event.position;
-                let at = camera.to_plane(self.tip(&moving), self.size());
-                self.board.update(cx, |board, cx| board.move_mark(&moving.id, at, cx));
+            match drag.grip {
+                Grip::Pin(mut moving) => {
+                    moving.cursor = event.position;
+                    let at = camera.to_plane(self.tip(&moving), self.size());
+                    self.board.update(cx, |board, cx| board.move_mark(&moving.id, at, cx));
+                }
+                Grip::Turn => {
+                    self.hand_turn(self.across(by.x), cx);
+                    if self.camera.is_some_and(|camera| camera.angle().abs() < NORTH_SNAP) {
+                        self.turn_to(0., cx);
+                    }
+                }
+                Grip::Pan => {}
             }
+            return;
+        }
+        // A middle click is no click.
+        if drag.button != MouseButton::Left {
             return;
         }
         let (selected, open) = (self.board.read(cx).selected, self.board.read(cx).mark.clone());
         // An Alt press that did not move is a click on its pin, wherever the camera went since.
-        if let Some(mark) = drag.moving.map(|moving| moving.id).or_else(|| self.hit_mark(&camera, pixel, cx)) {
+        let pressed_pin = match drag.grip {
+            Grip::Pin(moving) => Some(moving.id),
+            _ => None,
+        };
+        if let Some(mark) = pressed_pin.or_else(|| self.hit_mark(&camera, pixel, cx)) {
             // The open one again: closed.
             return self.board.update(cx, |board, cx| {
                 if open.as_ref() == Some(&mark) {
@@ -215,6 +287,11 @@ impl Stage {
                 board.deselect(cx);
             }),
         }
+    }
+
+    /// A Ctrl drag's turn for `by` across the view.
+    fn across(&self, by: Pixels) -> f64 {
+        f64::from(by / self.bounds.size.width.max(px(1.))) * DRAG_TURN
     }
 
     /// The topmost marker under `pixel`: as drawn, the selected pin on top, then the hovered one, at their look's size.

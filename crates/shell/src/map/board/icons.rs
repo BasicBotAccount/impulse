@@ -21,7 +21,7 @@ impl Board {
         let Some(id) = target.id().filter(|_| self.holds(target)) else { return };
         self.saved_mut().edit_pin(&id, PinEdit::Icon(icon));
         self.recount();
-        self.save();
+        self.save(cx);
         cx.notify();
     }
 
@@ -47,9 +47,16 @@ impl Board {
             icons.update(cx, |icons, cx| icons.insert(name.clone(), icon, cx));
         }
         let icon = self.saved_mut().add_icon(&name);
-        self.save();
+        self.save(cx);
         cx.notify();
         Some(icon)
+    }
+
+    /// Files came from another PC: My icons that did not load load again.
+    pub fn files_came(&self, cx: &mut Context<Self>) {
+        let Some((icons, _)) = &self.icons else { return };
+        icons.update(cx, |icons, _| icons.retry());
+        self.want_icons(cx);
     }
 
     /// My icons' pictures, for a copy just shown or a state another board changed.

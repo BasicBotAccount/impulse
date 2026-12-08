@@ -2,7 +2,7 @@
 //! the message loop that runs them.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     io, mem, ptr,
     sync::mpsc,
     thread::{self, JoinHandle},
@@ -11,7 +11,14 @@ use std::{
 use model::mouse::{LBUTTON, MBUTTON, RBUTTON, XBUTTON1, XBUTTON2};
 use windows_sys::Win32::{
     Foundation::{LPARAM, LRESULT, WPARAM},
-    System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
+    System::{
+        LibraryLoader::GetModuleHandleW,
+        SystemInformation::GetTickCount,
+        Threading::{
+            GetCurrentThread, GetCurrentThreadId, SetThreadInformation, SetThreadPriority, THREAD_POWER_THROTTLING_CURRENT_VERSION,
+            THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE, THREAD_PRIORITY_TIME_CRITICAL, ThreadPowerThrottling,
+        },
+    },
     UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeyState, VK_CAPITAL},
     UI::WindowsAndMessaging::{
         CallNextHookEx, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT,
@@ -20,12 +27,14 @@ use windows_sys::Win32::{
     },
 };
 
-use crate::{key, mouse};
+use crate::{key, lag::Lag, mouse};
 
 type Handler = Box<dyn FnMut(Stroke) -> bool>;
 
 // Asks the hook thread to install (wParam 1) or remove (0) the mouse hook.
 const SET_MOUSE: u32 = WM_USER + 1;
+// The hook's first late key, its lag in wParam: logged from the loop, never inside the hook.
+const LATE: u32 = WM_USER + 2;
 
 /// One key or button change, as the hook saw it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -43,6 +52,7 @@ pub struct Stroke {
 
 thread_local! {
     static KEYS: RefCell<Option<Keys>> = const { RefCell::new(None) };
+    static LAG: Cell<Lag> = Cell::new(Lag::default());
 }
 
 struct HookHandle(HHOOK);
@@ -72,8 +82,9 @@ impl Hook {
         let (ready, started) = mpsc::sync_channel(1);
         let join = thread::Builder::new().name("keyhook".into()).spawn(move || {
             KEYS.set(Some(Keys { handler: Box::new(handler), state: [State::Up; 256], up: is_up }));
+            hurry();
             // SAFETY: plain Win32 calls on this thread; `msg` outlives them.
-            unsafe {
+            let ran = unsafe {
                 let mut msg: MSG = mem::zeroed();
                 // Creates the queue `Drop` posts to.
                 PeekMessageW(&mut msg, ptr::null_mut(), WM_USER, WM_USER, PM_NOREMOVE);
@@ -88,15 +99,24 @@ impl Hook {
                 let ok = started.is_ok();
                 let _ = ready.send(started.map(|()| GetCurrentThreadId()));
                 while ok && GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 {
-                    if msg.message == SET_MOUSE {
-                        let on = msg.wParam != 0;
-                        // A mouse hook refused leaves the buttons unseen: their chords do not fire.
-                        let _ = set_pointer(&mut pointer_hook, on);
-                        if !on {
-                            release_buttons();
+                    match msg.message {
+                        SET_MOUSE => {
+                            let on = msg.wParam != 0;
+                            // A mouse hook refused leaves the buttons unseen: their chords do not fire.
+                            let _ = set_pointer(&mut pointer_hook, on);
+                            if !on {
+                                release_buttons();
+                            }
                         }
+                        LATE => log::warn!("keyhook: a key came {} ms late; every app's keys wait for the hook", msg.wParam),
+                        _ => {}
                     }
                 }
+                ok
+            };
+            if ran {
+                let lag = LAG.get();
+                log::log!(if lag.any_late() { log::Level::Warn } else { log::Level::Debug }, "keyhook: {lag}");
             }
         })?;
         let thread = started.recv().map_err(|_| io::Error::other("the hook thread ended"))??;
@@ -111,6 +131,41 @@ impl Hook {
             return Err(io::Error::last_os_error());
         }
         Ok(())
+    }
+}
+
+/// Windows holds every app's keys until the hook answers: its thread must run at once, on a busy or throttled CPU too.
+fn hurry() {
+    let state = THREAD_POWER_THROTTLING_STATE {
+        Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+        StateMask: 0,
+    };
+    // SAFETY: plain calls on this thread's pseudo-handle; `state` outlives them.
+    unsafe {
+        let me = GetCurrentThread();
+        if SetThreadPriority(me, THREAD_PRIORITY_TIME_CRITICAL) == 0 {
+            log::debug!("keyhook: the priority stays: {}", io::Error::last_os_error());
+        }
+        if SetThreadInformation(me, ThreadPowerThrottling, ptr::from_ref(&state).cast(), mem::size_of_val(&state) as u32) == 0 {
+            log::debug!("keyhook: power throttling stays: {}", io::Error::last_os_error());
+        }
+    }
+}
+
+/// Notes how late a key came; the first late one is told to the loop.
+fn time(at: u32) {
+    // SAFETY: a plain read of the tick count.
+    let now = unsafe { GetTickCount() };
+    let first = LAG.with(|cell| {
+        let mut lag = cell.get();
+        let first = lag.note(at, now);
+        cell.set(lag);
+        first
+    });
+    if let Some(ms) = first {
+        // SAFETY: posts to this thread's own queue.
+        unsafe { PostThreadMessageW(GetCurrentThreadId(), LATE, ms as usize, 0) };
     }
 }
 
@@ -174,6 +229,7 @@ unsafe extern "system" fn keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) ->
     if code == HC_ACTION as i32 {
         // SAFETY: for HC_ACTION, `lparam` points to the event.
         let info = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
+        time(info.time);
         let down = matches!(wparam as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
         // Injected input can put anything in `vkCode`.
         if let Ok(vk @ 1..) = u8::try_from(info.vkCode)

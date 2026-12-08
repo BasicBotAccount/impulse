@@ -28,12 +28,26 @@ pub mod by_ref {
 pub fn name(text: &str) -> String {
     let mut out = unbounded(text);
     if out.len() > MAX_PLAIN_NAME {
-        let digest = Sha256::digest(text.as_bytes());
-        let hash: String = digest[..8].iter().map(|byte| format!("{byte:02x}")).collect();
+        let hash = hex(&Sha256::digest(text.as_bytes())[..8]);
         out.truncate(MAX_PLAIN_NAME);
         let _ = write!(out, "~{hash}");
     }
     out
+}
+
+/// The text `file` is the name of; none for a hashed long name, or a file name `name` did not make.
+pub(crate) fn text_of(file: &str) -> Option<String> {
+    let (mut bytes, mut rest) = (Vec::with_capacity(file.len()), file.bytes());
+    while let Some(byte) = rest.next() {
+        if byte == b'_' {
+            let hex = [rest.next()?, rest.next()?];
+            bytes.push(u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?);
+        } else {
+            bytes.push(byte);
+        }
+    }
+    let text = String::from_utf8(bytes).ok()?;
+    (name(&text) == file).then_some(text)
 }
 
 /// `name` without its bound, as 0.7 named a long id.
@@ -58,7 +72,11 @@ pub(crate) fn random_hex<const N: usize>() -> String {
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(out, "{byte:02x}").unwrap_or_default();
+    }
+    out
 }
 
 fn escape(out: &mut String, byte: u8, escaped: bool) {
@@ -80,5 +98,15 @@ mod tests {
         assert_eq!((name("con").as_str(), name("com1").as_str(), name("console").as_str()), ("co_6e", "com_31", "console"));
         let (a, b) = (name(&format!("{}a", "A".repeat(100))), name(&format!("{}b", "A".repeat(100))));
         assert!(a.len() < 200 && b.len() < 200 && a != b);
+    }
+
+    #[test]
+    fn a_name_reads_back_unless_it_was_hashed_or_is_not_ours() {
+        for text in ["3vabaGfHIk", "a_b/../c", "con", "Zażółć"] {
+            assert_eq!(text_of(&name(text)).as_deref(), Some(text));
+        }
+        let long = "A".repeat(100);
+        assert_eq!(text_of(&name(&long)), None, "a hashed one is never read back");
+        assert_eq!([text_of("Ab"), text_of("a_4"), text_of("a.staged")], [None, None, None]);
     }
 }
